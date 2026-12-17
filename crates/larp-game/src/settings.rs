@@ -1648,6 +1648,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_DS_RAIN_LOOK_UP"),
     },
     Setting {
+        key: "ds_speaker",
+        page: Page::Dualsense,
+        label: "Controller speaker",
+        about: "Play phone sounds and police radio on the DualSense speaker. Off sends them to the normal game output.",
+        target: Target::DualSense { env: "LARP_DS_SPEAKER", default: "on" },
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_DS_SPEAKER"),
+    },
+    Setting {
         key: "ds_rumble_log",
         page: Page::Dualsense,
         label: "Log rumble levels",

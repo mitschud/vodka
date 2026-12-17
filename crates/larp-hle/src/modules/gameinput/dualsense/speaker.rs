@@ -57,10 +57,11 @@
 //! television.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::super::lock;
+use super::{env, live};
 use super::haptics::{FRAME, GROUP_BUFFERS, GROUP_CHANNELS, GROUP_COUNT, GROUP_SIZE, GROUPS, MANAGER};
 
 /// The call to `PadHaptics`' maker in the audio set-up.
@@ -126,9 +127,16 @@ static CASE_AT: AtomicUsize = AtomicUsize::new(0);
 /// The group's samples from the mixer to the player.
 static RING: Mutex<VecDeque<f32>> = Mutex::new(VecDeque::new());
 
-/// `LARP_DS_SPEAKER=0` leaves the speaker out.
+/// `LARP_DS_SPEAKER` (F10 Controller speaker): on unless off. Live.
 fn enabled() -> bool {
-    std::env::var("LARP_DS_SPEAKER").map_or(true, |v| v.trim() != "0")
+    if let Some(v) = live::flag("LARP_DS_SPEAKER") {
+        return v;
+    }
+    static VALUE: LazyLock<bool> = LazyLock::new(|| match std::env::var("LARP_DS_SPEAKER") {
+        Ok(v) => !env::off(&v) && !v.trim().eq_ignore_ascii_case("off"),
+        Err(_) => true,
+    });
+    *VALUE
 }
 
 /// `LARP_DS_POLICE_RADIO`, the PS5's option for the police scanner on the
@@ -146,9 +154,8 @@ fn police_radio(raw: &str) -> bool {
 /// The image of `crate::mouselook::BUILD` is mapped at `base` and no title
 /// code runs yet.
 pub(super) unsafe fn install(base: usize) -> Result<(), String> {
-    if !enabled() {
-        return Err("off (LARP_DS_SPEAKER=0); selector 6 stays on the television".into());
-    }
+    // Always place the hooks so the speaker can be toggled live in F10; while
+    // disabled ROUTED stays 0 and selector 6 falls back to the television.
     // All or none: every site is compared before any is written.
     let sites: [(usize, &[u8]); 6] = [
         (MAKERS_CALL, &MAKERS_CALL_BYTES),
@@ -187,6 +194,9 @@ pub(super) unsafe fn install(base: usize) -> Result<(), String> {
         }
     }
     INSTALLED.store(true, Ordering::Release);
+    if !enabled() {
+        tracing::info!("DualSense: speaker: off in settings; selector 6 stays on the television");
+    }
     Ok(())
 }
 
@@ -309,7 +319,10 @@ pub(super) fn installed() -> bool {
 /// by the player while it plays the pad's USB audio (the speaker's
 /// channel), cleared when it stops.
 pub(super) fn route(on: bool) {
-    let on = on && INSTALLED.load(Ordering::Acquire) && GROUP_ID.load(Ordering::Acquire) >= 0;
+    let on = on
+        && enabled()
+        && INSTALLED.load(Ordering::Acquire)
+        && GROUP_ID.load(Ordering::Acquire) >= 0;
     if ROUTED.swap(u32::from(on), Ordering::AcqRel) != u32::from(on) {
         if on {
             EVER.store(true, Ordering::Relaxed);

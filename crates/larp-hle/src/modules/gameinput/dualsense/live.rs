@@ -64,6 +64,7 @@ pub(super) const KEYS: &[&str] = &[
     "LARP_DS_RAIN",
     "LARP_DS_RAIN_IN_VEHICLE",
     "LARP_DS_RAIN_LOOK_UP",
+    "LARP_DS_SPEAKER",
     "LARP_DS_RUMBLE_LOG",
     "LARP_DS_HAPTICS_PEAK_LOG",
 ];
