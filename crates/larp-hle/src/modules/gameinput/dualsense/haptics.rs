@@ -802,6 +802,12 @@ mod player {
             let mut gait_rising = [false; 2];
             let mut gait_last_ms = [f64::NEG_INFINITY; 2];
             let mut gait_last_any_ms = f64::NEG_INFINITY;
+            // Stereo footstep side: -1 both, 0 left coil, 1 right coil.
+            let step_stereo = synth_env.step_stereo;
+            let step_swap_lr = synth_env.step_swap_lr;
+            let mut step_side: i8 = -1;
+            let mut settle_side: i8 = -1;
+            let mut fallback_side: i8 = if step_swap_lr { 1 } else { 0 };
             let bass_mult = synth_env.bass_mult;
             let motor_amp = synth_env.motor_amp;
             let bass_freq = synth_env.bass_freq;
@@ -887,6 +893,7 @@ mod player {
                                     gait_last_any_ms = now_f;
                                     step_age = 0;
                                     active_amp = if mag >= sprint_thresh { sprint_amp } else { step_amp };
+                                    step_side = synth::gait_step_side(i, step_stereo, step_swap_lr);
                                 }
                             }
                             gait_prev[i] = v;
@@ -936,6 +943,7 @@ mod player {
                                         {
                                             step_age = 0;
                                             active_amp = pulse_amp;
+                                            step_side = synth::next_fallback_side(&mut fallback_side, step_stereo);
                                             last_pulse_ms = onset_ms;
                                         }
                                         pulsed_this_cycle = false;
@@ -948,6 +956,7 @@ mod player {
                             if now_f - last_pulse_ms >= period_ms * 0.35 {
                                 step_age = 0;
                                 active_amp = pulse_amp;
+                                step_side = synth::next_fallback_side(&mut fallback_side, step_stereo);
                                 last_pulse_ms = now_f;
                                 pulsed_this_cycle = true;
                             }
@@ -967,6 +976,7 @@ mod player {
                             let gain = synth_env.settle_gain;
                             if gain > 0.0 {
                                 settle_amp = step_amp * gain;
+                                settle_side = step_side;
                                 settle_due_ms = now_f + synth_env.settle_ms as f64;
                             }
                         }
@@ -975,6 +985,8 @@ mod player {
                         if !on_foot {
                             step_age = -1;
                             settle_due_ms = -1.0;
+                            step_side = -1;
+                            settle_side = -1;
                         }
                         next_step_ms = 0.0;
                         last_pulse_ms = f64::NEG_INFINITY;
@@ -983,6 +995,7 @@ mod player {
                         if settle_due_ms >= 0.0 && on_foot && now_f >= settle_due_ms {
                             step_age = 0;
                             active_amp = settle_amp;
+                            step_side = settle_side;
                             settle_due_ms = -1.0;
                         }
                     }
@@ -1094,8 +1107,14 @@ mod player {
                             if step_age >= 0 && step_age < step_frames {
                                 let t = step_age as f32 / RATE as f32;
                                 let s = synth::step_sample(t, step_freq, active_amp);
-                                sl += s;
-                                sr += s;
+                                match step_side {
+                                    0 => sl += s,
+                                    1 => sr += s,
+                                    _ => {
+                                        sl += s;
+                                        sr += s;
+                                    }
+                                }
                             }
                             if step_age >= 0 {
                                 step_age += 1;

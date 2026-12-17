@@ -319,6 +319,40 @@ pub(super) fn gait_step_enabled() -> bool {
     *ENABLED
 }
 
+/// `LARP_DS_STEP_STEREO=1`: pan synthetic footsteps to the foot's side
+/// (left leg on the left coil, right leg on the right). Default off = both.
+pub(super) fn step_stereo_enabled() -> bool {
+    static ENABLED: LazyLock<bool> = LazyLock::new(|| env::flag("LARP_DS_STEP_STEREO"));
+    *ENABLED
+}
+
+/// `LARP_DS_STEP_SWAP_LR=1`: swap the leg/coil sides while stereo steps are on.
+pub(super) fn step_swap_lr() -> bool {
+    static ENABLED: LazyLock<bool> = LazyLock::new(|| env::flag("LARP_DS_STEP_SWAP_LR"));
+    *ENABLED
+}
+
+/// Map a gait channel (0 = `+0x0c4`, 1 = `+0x0d4`) to a coil side:
+/// `-1` both, `0` left, `1` right.
+pub(super) fn gait_step_side(channel: usize, stereo: bool, swap: bool) -> i8 {
+    if !stereo {
+        return -1;
+    }
+    let side = (channel & 1) as i8;
+    if swap { side ^ 1 } else { side }
+}
+
+/// Next alternating side for the audio-SFX fallback (no leg channel there):
+/// `-1` both when stereo is off, else left/right alternating.
+pub(super) fn next_fallback_side(fallback: &mut i8, stereo: bool) -> i8 {
+    if !stereo {
+        return -1;
+    }
+    let side = *fallback;
+    *fallback = side ^ 1;
+    side
+}
+
 /// `LARP_DS_SFX_DIAG=1`: log every SFX Mix block for calibration.
 pub(super) fn sfx_diag_enabled() -> bool {
     static ENABLED: LazyLock<bool> = LazyLock::new(|| env::flag("LARP_DS_SFX_DIAG"));
@@ -616,6 +650,8 @@ pub(super) struct SynthEnv {
     pub(super) motor_amp: f32,
     pub(super) bass_freq: f32,
     pub(super) gait_enabled: bool,
+    pub(super) step_stereo: bool,
+    pub(super) step_swap_lr: bool,
     pub(super) gain: f32,
 }
 
@@ -633,6 +669,8 @@ impl SynthEnv {
             motor_amp: coil_motor_amp(),
             bass_freq: coil_freq(),
             gait_enabled: gait_step_enabled(),
+            step_stereo: step_stereo_enabled(),
+            step_swap_lr: step_swap_lr(),
             gain: synth_gain(),
         }
     }
@@ -733,6 +771,22 @@ mod tests {
         assert!((coil_bass_target(0.0, 2.0, 0.5, 0.9) - 0.45).abs() < 1e-6);
         assert!((coil_bass_target(0.01, 2.0, 0.5, 0.9) - 0.45).abs() < 1e-6);
         assert_eq!(coil_bass_target(1.0, 4.0, 0.0, 0.0), 0.8);
+    }
+
+    #[test]
+    fn gait_step_side_pans_or_stays_centered() {
+        assert_eq!(gait_step_side(0, false, false), -1);
+        assert_eq!(gait_step_side(1, false, true), -1);
+        assert_eq!(gait_step_side(0, true, false), 0);
+        assert_eq!(gait_step_side(1, true, false), 1);
+        assert_eq!(gait_step_side(0, true, true), 1);
+        assert_eq!(gait_step_side(1, true, true), 0);
+        let mut fallback = 0;
+        assert_eq!(next_fallback_side(&mut fallback, false), -1);
+        assert_eq!(fallback, 0);
+        assert_eq!(next_fallback_side(&mut fallback, true), 0);
+        assert_eq!(next_fallback_side(&mut fallback, true), 1);
+        assert_eq!(next_fallback_side(&mut fallback, true), 0);
     }
 
     #[test]
