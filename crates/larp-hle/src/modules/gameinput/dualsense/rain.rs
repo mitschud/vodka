@@ -2,14 +2,21 @@
 //! as many as the rain is heavy. Mixed into what the haptics player sends,
 //! before its synthetic gain; silence when it is dry, sheltered or paused.
 //!
+//! The rain level comes from the title's live local rain (`CWeather::UpdateRain`,
+//! the value `MISC::GET_RAIN_LEVEL` returns), so it follows the cloud and
+//! precipitation simulation around the camera instead of the weather schedule.
+//! Overhead cover is tested with the title's own collision shape test straight
+//! up from the player, so roofs, bridges and interiors silence the taps while
+//! open sky lets them through.
+//!
 //! Ported from FloridaWeatherFix's DualSense rain haptics (kGierek's
-//! integration: weather level, vehicle/indoors/underwater shelter, camera
-//! look-up option) into the PS5-parity `dualsense` module.
+//! integration: weather level, vehicle/underwater shelter, camera look-up
+//! option) into the PS5-parity `dualsense` module.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{LazyLock, Mutex};
+
 use super::live;
-use std::sync::LazyLock;
-
 use super::{env, notch};
 
 /// The pad's rate.
@@ -90,6 +97,258 @@ fn open_vehicle(class: u8) -> bool {
     matches!(class, 8 | 13 | 14)
 }
 
+/// Title globals / functions for the overhead cover probe (build 1.0.2.1).
+const LOCAL_PLAYER: usize = 0x0AB5_6E38;
+const ENTITY_TYPE_PED: u8 = 3;
+const PACKED_POSITION: usize = 0x70;
+const PACKED_SECTOR: usize = 0x7C;
+/// `SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE` implementation.
+const SHAPE_PROBE: usize = 0x0447_E110;
+/// `SHAPETEST::GET_SHAPE_TEST_RESULT` implementation.
+const SHAPE_RESULT: usize = 0x01AB_A1A0;
+/// The title's global native mutex and its lock/unlock helpers (as its shape
+/// test native stubs take them).
+const SCRIPT_MUTEX: usize = 0x0AAD_44E0;
+const LOCK_MUTEX: usize = 0x4B40;
+const UNLOCK_MUTEX: usize = 0x4D9_DAB0;
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct ProbeVec([f32; 4]);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct EntityHandle([u64; 2]);
+
+type ShapeProbeFn = unsafe extern "system" fn(
+    start: *const ProbeVec,
+    end: *const ProbeVec,
+    flags: i32,
+    ignore_entity: *const EntityHandle,
+    mode: i32,
+) -> i32;
+type ShapeResultFn = unsafe extern "system" fn(
+    handle: i32,
+    hit: *mut i32,
+    end: *mut ProbeVec,
+    normal: *mut ProbeVec,
+    entity: *mut EntityHandle,
+    include_material: bool,
+) -> u32;
+
+/// The local player's world position, read from the title's ped pool slot
+/// (`+0x70` local f32 xyz, `+0x7c` sector: low i16 x, high i16 y; world =
+/// local + 32 × sector).
+fn local_player_position(base: usize) -> Option<[f32; 3]> {
+    if base == 0 {
+        return None;
+    }
+    // SAFETY: fixed title globals, pointer checked before each read; all reads
+    // are plain aligned fields of the live local player ped.
+    unsafe {
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned() as usize;
+        if player < 0x1_0000 || (player >> 47) != 0 || (player & 3) != 0 {
+            return None;
+        }
+        if ((player + 0x30) as *const u8).read() != ENTITY_TYPE_PED {
+            return None;
+        }
+        let x = ((player + PACKED_POSITION) as *const f32).read_unaligned();
+        let y = ((player + PACKED_POSITION + 4) as *const f32).read_unaligned();
+        let z = ((player + PACKED_POSITION + 8) as *const f32).read_unaligned();
+        let sector = ((player + PACKED_SECTOR) as *const u32).read_unaligned();
+        let sx = f32::from((sector & 0xffff) as u16 as i16);
+        let sy = f32::from((sector >> 16) as u16 as i16);
+        let pos = [x + 32.0 * sx, y + 32.0 * sy, z];
+        pos.iter().all(|v| v.is_finite()).then_some(pos)
+    }
+}
+
+/// Runs `f` holding the title's global native mutex (the shape test stubs do
+/// the same). The lock is recursive for the title thread.
+unsafe fn with_native_lock<R>(base: usize, f: impl FnOnce() -> R) -> R {
+    // SAFETY: mapped title functions for this exact build, with its mutex.
+    unsafe {
+        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK_MUTEX);
+        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK_MUTEX);
+        let mutex = base + SCRIPT_MUTEX;
+        lock(mutex);
+        let result = f();
+        unlock(mutex);
+        result
+    }
+}
+
+/// Submits a synchronous line probe straight up from `pos` and returns its
+/// handle (0 if the query could not be made).
+fn submit_roof_probe(base: usize, pos: [f32; 3]) -> i32 {
+    let start = ProbeVec([pos[0], pos[1], pos[2] + 2.0, 0.0]);
+    let end = ProbeVec([pos[0], pos[1], pos[2] + 50.0, 0.0]);
+    let ignore = EntityHandle([0; 2]);
+    // SAFETY: the validated title function; `start`/`end` are 16-byte aligned
+    // packed Vector3s, `ignore` a zeroed entity handle (none).
+    unsafe {
+        let probe: ShapeProbeFn = std::mem::transmute(base + SHAPE_PROBE);
+        with_native_lock(base, || probe(&start, &end, -1, &ignore, 7))
+    }
+}
+
+/// Polls a shape test result: `(status, hit, hit_z)`.
+fn poll_roof_probe(base: usize, handle: i32) -> (u32, bool, f32) {
+    let mut hit: i32 = 0;
+    let mut end = ProbeVec([0.0; 4]);
+    let mut normal = ProbeVec([0.0; 4]);
+    let mut entity = EntityHandle([0; 2]);
+    // SAFETY: the validated title function; all out pointers are aligned and
+    // live through the call.
+    unsafe {
+        let result: ShapeResultFn = std::mem::transmute(base + SHAPE_RESULT);
+        let status = with_native_lock(base, || {
+            result(handle, &mut hit, &mut end, &mut normal, &mut entity, false)
+        });
+        (status, hit != 0, end.0[2])
+    }
+}
+
+struct CoverState {
+    handle: i32,
+    submitted_ms: u64,
+    next_probe_ms: u64,
+    covered: bool,
+    clear_streak: u8,
+    failed_logged: bool,
+}
+
+static COVER: Mutex<CoverState> = Mutex::new(CoverState {
+    handle: 0,
+    submitted_ms: 0,
+    next_probe_ms: 0,
+    covered: false,
+    clear_streak: 0,
+    failed_logged: false,
+});
+
+/// How often the overhead cover probe runs while rain is falling.
+const PROBE_INTERVAL_MS: u64 = 120;
+
+/// Whether the title's collision world has something solid straight above the
+/// local player (a roof, bridge, ceiling, overhang). Re-probes every
+/// [`PROBE_INTERVAL_MS`] and keeps the previous answer between probes;
+/// clearing needs two clear probes in a row so an edge doesn't flicker.
+fn roof_cover(base: usize, enabled: bool) -> bool {
+    let Some(pos) = local_player_position(base) else {
+        let mut state = COVER.lock().unwrap_or_else(|e| e.into_inner());
+        state.covered = false;
+        state.clear_streak = 0;
+        state.next_probe_ms = 0;
+        return false;
+    };
+    if !enabled {
+        let mut state = COVER.lock().unwrap_or_else(|e| e.into_inner());
+        state.covered = false;
+        state.clear_streak = 0;
+        state.next_probe_ms = 0;
+        return false;
+    }
+    let now = env::now_ms();
+    let mut state = COVER.lock().unwrap_or_else(|e| e.into_inner());
+    let apply = |state: &mut CoverState, hit: bool, hit_z: f32| {
+        if hit {
+            let was = state.covered;
+            state.covered = true;
+            state.clear_streak = 0;
+            if !was {
+                tracing::info!(hit_z, "rain haptics: covered overhead");
+            }
+        } else if state.covered {
+            state.clear_streak = state.clear_streak.saturating_add(1);
+            if state.clear_streak >= 2 {
+                state.covered = false;
+                state.clear_streak = 0;
+                tracing::info!("rain haptics: open sky");
+            }
+        } else {
+            state.clear_streak = 0;
+        }
+    };
+    if state.handle != 0 {
+        let (status, hit, hit_z) = poll_roof_probe(base, state.handle);
+        match status {
+            2 => {
+                state.handle = 0;
+                apply(&mut state, hit, hit_z);
+            }
+            0 => state.handle = 0,
+            _ => {
+                if now.saturating_sub(state.submitted_ms) > 1000 {
+                    state.handle = 0;
+                }
+            }
+        }
+    }
+    if state.handle == 0 && now >= state.next_probe_ms {
+        let handle = submit_roof_probe(base, pos);
+        state.next_probe_ms = now.saturating_add(PROBE_INTERVAL_MS);
+        if handle == 0 {
+            if !state.failed_logged {
+                state.failed_logged = true;
+                tracing::warn!("rain haptics: roof probe unavailable; rain plays without cover check");
+            }
+            state.covered = false;
+            state.clear_streak = 0;
+        } else {
+            state.handle = handle;
+            state.submitted_ms = now;
+            let (status, hit, hit_z) = poll_roof_probe(base, handle);
+            match status {
+                2 => {
+                    state.handle = 0;
+                    apply(&mut state, hit, hit_z);
+                }
+                0 => state.handle = 0,
+                _ => {}
+            }
+        }
+    }
+    state.covered
+}
+
+/// The title camera's pitch, if available, and the look-up boost threshold
+/// (degrees) with its multiplier. Returns `(threshold, boost)` for a mode.
+fn look_up_rule(mode: u8) -> Option<(f32, f32)> {
+    match mode {
+        1 => Some((15.0, 1.5)),
+        2 => Some((40.0, 2.0)),
+        _ => None,
+    }
+}
+
+/// Applies the look-up option to the rain level: unlike the old gate this
+/// boosts the level while the camera looks up and leaves it untouched
+/// otherwise. `was_up` adds 3 degrees of hysteresis.
+fn apply_look_up(level: f32, mode: u8, pitch: Option<f32>, was_up: bool) -> (f32, bool) {
+    let Some((threshold, boost)) = look_up_rule(mode) else {
+        return (level, false);
+    };
+    let Some(pitch) = pitch else {
+        return (level, false);
+    };
+    let up = if was_up {
+        pitch > threshold - 3.0
+    } else {
+        pitch >= threshold
+    };
+    let level = if up {
+        (level * boost).min(1.0)
+    } else {
+        level
+    };
+    (level, up)
+}
+
+static LOOK_UP_ACTIVE: AtomicBool = AtomicBool::new(false);
+static NO_PITCH_LOGGED: AtomicBool = AtomicBool::new(false);
+
 fn level_now() -> f32 {
     env::load_f32(&RAIN_LEVEL)
 }
@@ -109,67 +368,66 @@ pub(super) fn strength() -> f32 {
     rain_strength()
 }
 
-/// Weather's current rain level (0 dry to 1), already gated for shelter,
-/// pause and camera look-up. Called from the title's weather thread.
+/// The title's live local rain level (0 dry to 1), gated for shelter, cover,
+/// pause and the optional camera look-up boost. Called from the title's
+/// weather thread.
 pub(super) fn set_rain_from_weather(level: f32) {
-    if rain_strength() <= 0.0 {
+    let strength = rain_strength();
+    if strength <= 0.0 {
         env::store_f32(&RAIN_LEVEL, 0.0);
         return;
     }
     let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
     // In a vehicle: none, only open ones, or all.
-    let veh_type = notch::in_vehicle_now();
+    let in_vehicle = notch::in_vehicle_now();
     let class = notch::vehicle_class();
-    let in_vehicle = veh_type;
     let open = class.is_some_and(open_vehicle);
-    let sheltered = in_vehicle
+    let vehicle_sheltered = in_vehicle
         && match rain_in_vehicle() {
             0 => true,
             1 => !open,
             _ => false,
         };
-    // Inside a building, or underwater (only on foot).
-    let sheltered = sheltered
-        || notch::indoors()
-        || (!in_vehicle && notch::underwater());
+    // Underwater (only on foot; a vehicle's own shelter is handled above).
+    let sheltered = vehicle_sheltered || (!in_vehicle && notch::underwater());
     // Paused, in a menu or the map, or loading: no rain on the pad.
     let paused = !crate::vehicle::playing() || crate::mouselook::menu_or_paused().is_some();
-    // A weather on its way to rain wets a little before drops fall: from
-    // 0.15 up, as the rain shows.
-    let level = ((level - 0.15) / 0.85).clamp(0.0, 1.0);
-    // Only while the camera looks up, if asked (3 degrees of give at the edge).
-    let looking_up = {
-        use std::sync::atomic::AtomicBool;
-        static UP: AtomicBool = AtomicBool::new(false);
-        static NO_PITCH_LOGGED: AtomicBool = AtomicBool::new(false);
-        let edge = match rain_look_up() {
-            0 => None,
-            1 => Some(15.0),
-            _ => Some(40.0),
-        };
-        match (edge, larp_gpu::dlssfg::look_pitch()) {
-            (None, _) => true,
-            (Some(_), None) => {
-                if !paused && !NO_PITCH_LOGGED.swap(true, Ordering::Relaxed) {
-                    tracing::info!("rain haptics: no camera pitch (no upscaler?), rain taps whatever the camera looks at");
-                }
-                true
-            }
-            (Some(edge), Some(pitch)) => {
-                let up = if UP.load(Ordering::Relaxed) { pitch > edge - 3.0 } else { pitch >= edge };
-                if UP.swap(up, Ordering::Relaxed) != up {
-                    tracing::info!(up, pitch, "rain haptics: camera looking up");
-                }
-                up
-            }
+    // Optional look-up boost: raises the level while looking up, never gates
+    // rain off when looking level or down.
+    let mode = rain_look_up();
+    let pitch = if mode != 0 {
+        let pitch = larp_gpu::dlssfg::look_pitch();
+        if pitch.is_none() && !paused && !NO_PITCH_LOGGED.swap(true, Ordering::Relaxed) {
+            tracing::info!("rain haptics: no camera pitch (no upscaler?), look-up boost inactive");
         }
+        pitch
+    } else {
+        None
     };
-    let level = if sheltered || paused || !looking_up { 0.0 } else { level };
+    let was_up = LOOK_UP_ACTIVE.load(Ordering::Relaxed);
+    let (level, up) = apply_look_up(level, mode, pitch, was_up);
+    if LOOK_UP_ACTIVE.swap(up, Ordering::Relaxed) != up {
+        tracing::info!(up, pitch, mode, "rain haptics: look-up boost");
+    }
+    // The title's collision world straight above the player: roofs, bridges,
+    // ceilings and overhangs block the rain. An open vehicle is tested from
+    // the rider; a closed vehicle's roof is handled by Rain in vehicles.
+    let base = super::base();
+    let roof_check = !paused && !sheltered && (!in_vehicle || open) && level > 0.0;
+    let covered = if roof_check && base != 0 && strength > 0.0 {
+        roof_cover(base, true)
+    } else {
+        if base != 0 && strength > 0.0 {
+            let _ = roof_cover(base, false);
+        }
+        false
+    };
+    let level = if sheltered || paused || covered { 0.0 } else { level };
     // The level as the log shows it, in twentieths: logged when it changes.
     static SHOWN: AtomicU32 = AtomicU32::new(u32::MAX);
     let shown = (level.clamp(0.0, 1.0) * 20.0).round() as u32;
     if SHOWN.swap(shown, Ordering::Relaxed) != shown && rain_strength() > 0.0 {
-        tracing::info!(level, sheltered, paused, "rain haptics: rain on the pad");
+        tracing::info!(level, sheltered, covered, paused, "rain haptics: rain on the pad");
     }
     env::store_f32(&RAIN_LEVEL, level);
 }
@@ -295,5 +553,23 @@ mod tests {
         let mut out = vec![[0.5f32; 2]; 4800];
         patter.add(&mut out, 0.0, 0.2);
         assert!(out.iter().all(|f| f == &[0.5, 0.5]));
+    }
+
+    #[test]
+    fn look_up_boost_raises_level_without_gating() {
+        // Off leaves the level alone at every pitch.
+        assert_eq!(apply_look_up(0.5, 0, Some(60.0), false), (0.5, false));
+        // Looking level/down keeps the rain playing (the old gate zeroed it).
+        assert_eq!(apply_look_up(0.5, 1, Some(5.0), false), (0.5, false));
+        assert_eq!(apply_look_up(0.5, 2, Some(-20.0), false), (0.5, false));
+        // Above the threshold the level is boosted, never above 1.
+        assert_eq!(apply_look_up(0.5, 1, Some(20.0), false), (0.75, true));
+        assert_eq!(apply_look_up(0.25, 2, Some(45.0), false), (0.5, true));
+        assert_eq!(apply_look_up(0.5, 2, Some(60.0), false), (1.0, true));
+        // Hysteresis keeps the boost until 3 degrees below the threshold.
+        assert_eq!(apply_look_up(0.5, 1, Some(13.0), true), (0.75, true));
+        assert_eq!(apply_look_up(0.5, 1, Some(11.0), true), (0.5, false));
+        // No camera pitch leaves the level unchanged.
+        assert_eq!(apply_look_up(0.5, 2, None, false), (0.5, false));
     }
 }

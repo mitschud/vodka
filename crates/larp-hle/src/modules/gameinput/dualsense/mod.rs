@@ -152,6 +152,11 @@ static TITLE: Mutex<Title> = Mutex::new(Title {
 /// The title image, once the hooks are placed.
 static BASE: AtomicUsize = AtomicUsize::new(0);
 
+/// The title image base, once the hooks are placed (0 before installation).
+pub(super) fn base() -> usize {
+    BASE.load(Ordering::Acquire)
+}
+
 /// Places the hooks in the title image at `base` (the build whose hash is
 /// `blake3_hex`), before the title runs.
 pub fn install(blake3_hex: &str, base: usize) {

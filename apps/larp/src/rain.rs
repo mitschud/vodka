@@ -24,6 +24,9 @@ const NEXT_TYPE_IDX: usize = 0x0AB4_6194;
 const INTERP: usize = 0x0AB4_6198;
 /// Negative values let the game sample the weather at the camera.
 const RAIN_FX_OVERRIDE: usize = 0x09E6_FFD0;
+/// The title's live local rain level (0 dry to 1), from its cloud/precipitation
+/// simulation (`CWeather::UpdateRain`; same value as `MISC::GET_RAIN_LEVEL`).
+const RAIN_LEVEL: usize = 0x0AB4_6204;
 
 /// A weather type's record.
 const TYPE_STRIDE: usize = 0x38;
@@ -559,16 +562,6 @@ static STATE: Mutex<State> = Mutex::new(State {
 });
 static ORIG_UPDATE_DYNAMIC: AtomicUsize = AtomicUsize::new(0);
 
-/// Haptics rain reading: its own root cache so it does not disturb the fix's.
-struct RainHapticsState {
-    last_roots: (usize, usize),
-    mapped_cache: MappedCache,
-}
-static RAIN_HAPTICS: Mutex<RainHapticsState> = Mutex::new(RainHapticsState {
-    last_roots: (0, 0),
-    mapped_cache: MappedCache::new(),
-});
-
 fn supported(hash: &str) -> Option<Weather> {
     if hash != IMAGE {
         return None;
@@ -605,51 +598,16 @@ fn valid_image(base: usize, size: usize, w: &Weather) -> bool {
 }
 
 impl Site {
-    /// How heavy the schedule's rain falls now (0 to 1): 0 while a mission or
-    /// script sets the weather or the table is not ready. Runs on the title's
-    /// weather thread, after its update.
+    /// The title's live local rain level (0 dry to 1), from its cloud and
+    /// precipitation simulation (the same value as `MISC::GET_RAIN_LEVEL`).
+    /// Unlike the weather schedule this follows the rain actually falling
+    /// around the camera, including local cells and the simulation's fade-in
+    /// after a weather change. Runs on the title's weather thread.
     unsafe fn rain_haptics_level(&self) -> f32 {
-        let g = &self.globals;
-        let base = self.base;
-        let mut state = RAIN_HAPTICS.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: valid_image checked each fixed global at installation; this
-        // runs on the title's weather thread after its update.
-        unsafe {
-            let mission = byte(base + g.on_mission_flag) != 0 || {
-                let mgr = pointer(base + g.atmos_preset_mgr_ptr);
-                mgr != 0
-                    && (!mgr.is_multiple_of(4)
-                        || !state.mapped_cache.check(mgr, 8, false)
-                        || word(mgr + 4) != 0)
-            };
-            if mission {
-                return 0.0;
-            }
-            let raw_table = pointer(base + WEATHER_TYPES_PTR);
-            let raw_mgr = pointer(base + g.atmos_preset_mgr_ptr);
-            if (raw_table, raw_mgr) != state.last_roots {
-                state.mapped_cache.clear();
-                state.last_roots = (raw_table, raw_mgr);
-            }
-            let Some(types) =
-                Types::checked_with(raw_table, word(base + WEATHER_TYPE_COUNT), &mut state.mapped_cache)
-            else {
-                return 0.0;
-            };
-            let blend = self.active_blend();
-            let rain_of = |idx: i32, cache: &mut MappedCache| -> f32 {
-                usize::try_from(idx)
-                    .ok()
-                    .and_then(|i| types.preset(i))
-                    .and_then(|p| preset_rain_with(p, cache))
-                    .unwrap_or(0.0)
-                    .max(0.0)
-            };
-            let prev = rain_of(blend.prev, &mut state.mapped_cache);
-            let next = rain_of(blend.next, &mut state.mapped_cache);
-            let wet = blend_rain(prev, blend.next, next, sanitize_interp(blend.interp));
-            if wet.is_finite() { wet.clamp(0.0, 1.0) } else { 0.0 }
-        }
+        // SAFETY: fixed f32 in the mapped title image; valid_image checked the
+        // surrounding globals at installation.
+        let level = f32::from_bits(unsafe { word(self.base + RAIN_LEVEL) });
+        if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 }
     }
 
     /// True only when a story mission or cutscene atmosphere manager owns weather.

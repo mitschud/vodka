@@ -70,8 +70,6 @@ static VEHICLE_CLASS: AtomicU32 = AtomicU32::new(u32::MAX);
 /// The player's ped byte whose bit 3 is clear underwater (`player+0xca`).
 const PED_SURFACED: usize = 0xca;
 static UNDERWATER: AtomicBool = AtomicBool::new(false);
-/// Bytes of the title's data that are 0 outside and 1 while inside a building.
-const INDOORS: [usize; 4] = [0x76d_57b2, 0x926_e83c, 0x92d_ef65, 0x99a_ae18];
 /// When the producer last saw the player in a vehicle.
 static LAST_WHEEL_MS: AtomicU64 = AtomicU64::new(0);
 /// Last vehicle pointer seen, to reset the gear on a vehicle change.
@@ -104,20 +102,6 @@ pub(super) fn vehicle_class() -> Option<u8> {
 /// on foot).
 pub(super) fn underwater() -> bool {
     super::active() && UNDERWATER.load(Ordering::Relaxed)
-}
-
-/// Whether the player is inside a building: at least two of [`INDOORS`] say so.
-pub(super) fn indoors() -> bool {
-    let base = BASE.load(Ordering::Relaxed);
-    if base == 0 {
-        return false;
-    }
-    // SAFETY: bytes of the mapped title's data section.
-    let set = INDOORS
-        .iter()
-        .filter(|&&rva| unsafe { *((base + rva) as *const u8) } == 1)
-        .count();
-    set >= 2
 }
 
 /// True while the producer last saw the player in a car within the hold
