@@ -28,7 +28,7 @@ pub struct Definition {
 }
 
 fn launcher_settings() -> impl Iterator<Item = &'static title::Setting> {
-    SETTINGS.iter().filter(|def| !def.ini_only())
+    SETTINGS.iter().filter(|def| !def.ini_only() && def.page != Page::Dualsense)
 }
 
 pub fn definitions() -> Vec<Definition> {

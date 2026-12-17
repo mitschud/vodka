@@ -7,6 +7,7 @@
 //! look-up option) into the PS5-parity `dualsense` module.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use super::live;
 use std::sync::LazyLock;
 
 use super::{env, notch};
@@ -26,6 +27,7 @@ static RAIN_PLAYED: AtomicU32 = AtomicU32::new(0);
 /// default in the source F10 option), `hard`/`3` (0.12), or a raw float in
 /// `0..=0.5`. Default `off` here, to keep all new behaviour off unless set.
 fn rain_strength() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_RAIN") { return v.clamp(0.0, 0.5); }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
         let Ok(raw) = std::env::var("LARP_DS_RAIN") else {
             return 0.0;
@@ -51,6 +53,7 @@ fn rain_strength() -> f32 {
 /// only open vehicles (motorcycles, bicycles, boats; default), `all`/`2`
 /// rain in every vehicle.
 fn rain_in_vehicle() -> u8 {
+    if let Some(v) = live::u64("LARP_DS_RAIN_IN_VEHICLE") { return v.min(2) as u8; }
     static VALUE: LazyLock<u8> = LazyLock::new(|| {
         match std::env::var("LARP_DS_RAIN_IN_VEHICLE")
             .ok()
@@ -68,6 +71,7 @@ fn rain_in_vehicle() -> u8 {
 /// `LARP_DS_RAIN_LOOK_UP`: `off`/`0` (default), `little`/`1` (15 deg),
 /// `high`/`2` (40 deg).
 fn rain_look_up() -> u8 {
+    if let Some(v) = live::u64("LARP_DS_RAIN_LOOK_UP") { return v.min(2) as u8; }
     static VALUE: LazyLock<u8> = LazyLock::new(|| {
         match std::env::var("LARP_DS_RAIN_LOOK_UP")
             .ok()

@@ -36,7 +36,7 @@ mod haptics;
 pub(crate) mod menumouse;
 pub mod mnk;
 pub mod playstation;
-mod dualsense;
+pub(crate) mod dualsense;
 mod ps5_trigger;
 pub(crate) mod sticks;
 mod taps;

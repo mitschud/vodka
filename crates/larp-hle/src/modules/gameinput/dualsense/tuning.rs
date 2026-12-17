@@ -17,6 +17,7 @@
 //! the PS5-parity `dualsense` output path.
 
 use std::sync::OnceLock;
+use super::live;
 
 use super::env;
 
@@ -73,6 +74,7 @@ fn below_floor(low: u16, high: u16, floor: f32) -> bool {
 /// default 0 = off): below it levels are attenuated by
 /// `LARP_DS_VEHICLE_MOTOR_ATTEN`, above it they pass unchanged.
 fn vehicle_motor_floor() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_VEHICLE_MOTOR_FLOOR") { return v.clamp(0.0, 1.0); }
     static FLOOR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_VEHICLE_MOTOR_FLOOR").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -84,6 +86,7 @@ fn vehicle_motor_floor() -> f32 {
 /// `LARP_DS_VEHICLE_MOTOR_MUTE=1`: mute all classic motor rumble while in a
 /// vehicle (default off), leaving the voice-coil PadHaptics feedback only.
 fn vehicle_motor_muted() -> bool {
+    if let Some(v) = live::flag("LARP_DS_VEHICLE_MOTOR_MUTE") { return v; }
     static MUTED: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| env::flag("LARP_DS_VEHICLE_MOTOR_MUTE"));
     *MUTED
@@ -93,6 +96,7 @@ fn vehicle_motor_muted() -> bool {
 /// non-vehicular classic rumble (default 0 = off): reports below it are muted
 /// so only strong effects (impacts, weapons, collisions) keep classic motors.
 fn onfoot_motor_floor() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_ONFOOT_MOTOR_FLOOR") { return v.clamp(0.0, 1.0); }
     static FLOOR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_ONFOOT_MOTOR_FLOOR").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -104,6 +108,7 @@ fn onfoot_motor_floor() -> f32 {
 /// `LARP_DS_ONFOOT_MOTOR_ATTEN`: multiplier 0..=1 for on-foot classic motors
 /// above the floor (default 1 = no change).
 fn onfoot_motor_atten() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_ONFOOT_MOTOR_ATTEN") { return v.clamp(0.0, 1.0); }
     static ATTEN: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_ONFOOT_MOTOR_ATTEN").ok().as_deref())
             .map_or(1.0, |v| v.clamp(0.0, 1.0))
@@ -114,6 +119,7 @@ fn onfoot_motor_atten() -> f32 {
 /// `LARP_DS_VEHICLE_MOTOR_ATTEN`: multiplier 0..=1 applied to in-vehicle
 /// motor levels below the floor (default 1 = no change).
 fn vehicle_motor_atten() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_VEHICLE_MOTOR_ATTEN") { return v.clamp(0.0, 1.0); }
     static ATTEN: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_VEHICLE_MOTOR_ATTEN").ok().as_deref())
             .map_or(1.0, |v| v.clamp(0.0, 1.0))
@@ -142,27 +148,25 @@ impl DualSenseRumbleTuning {
     }
 
     pub(super) fn current() -> Self {
-        static TUNING: OnceLock<DualSenseRumbleTuning> = OnceLock::new();
-        *TUNING.get_or_init(|| {
-            let tuning = Self {
-                gain: Self::parse_gain(std::env::var("LARP_DS_RUMBLE_GAIN").ok().as_deref()),
-                mirror_motors: Self::parse_mirror_motors(
-                    std::env::var("LARP_DS_MIRROR_MOTORS").ok().as_deref(),
-                ),
-                shaped: Self::parse_shaped(
-                    std::env::var("LARP_DS_RUMBLE_SHAPE").ok().as_deref(),
-                ),
-            };
-            if tuning != Self::default() {
-                tracing::info!(
-                    gain = tuning.gain,
-                    mirror_motors = tuning.mirror_motors,
-                    shaped = tuning.shaped,
-                    "dualsense rumble: applying motor tuning (LARP_DS_RUMBLE_GAIN / LARP_DS_MIRROR_MOTORS / LARP_DS_RUMBLE_SHAPE)"
-                );
-            }
-            tuning
-        })
+        let gain = live::f32("LARP_DS_RUMBLE_GAIN")
+            .map_or_else(|| Self::parse_gain(std::env::var("LARP_DS_RUMBLE_GAIN").ok().as_deref()), |v| v.clamp(1.0, 8.0));
+        let mirror_motors = live::flag("LARP_DS_MIRROR_MOTORS").unwrap_or_else(|| {
+            Self::parse_mirror_motors(std::env::var("LARP_DS_MIRROR_MOTORS").ok().as_deref())
+        });
+        let shaped = live::flag("LARP_DS_RUMBLE_SHAPE").unwrap_or_else(|| {
+            Self::parse_shaped(std::env::var("LARP_DS_RUMBLE_SHAPE").ok().as_deref())
+        });
+        let tuning = Self { gain, mirror_motors, shaped };
+        static LOGGED: OnceLock<()> = OnceLock::new();
+        if tuning != Self::default() && LOGGED.set(()).is_ok() {
+            tracing::info!(
+                gain = tuning.gain,
+                mirror_motors = tuning.mirror_motors,
+                shaped = tuning.shaped,
+                "dualsense rumble: applying motor tuning (LARP_DS_RUMBLE_GAIN / LARP_DS_MIRROR_MOTORS / LARP_DS_RUMBLE_SHAPE)"
+            );
+        }
+        tuning
     }
 
     pub(super) fn apply(self, low: u16, high: u16) -> (u16, u16) {

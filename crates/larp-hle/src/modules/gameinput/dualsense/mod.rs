@@ -44,6 +44,7 @@ mod env;
 mod gear;
 mod haptics;
 mod limiter;
+mod live;
 mod notch;
 mod rain;
 mod rumble;
@@ -104,6 +105,12 @@ static RELEASING: AtomicBool = AtomicBool::new(false);
 /// Whether the PS5 build's behaviour is on: a DualSense is open.
 pub(crate) fn active() -> bool {
     OPEN.load(Ordering::Relaxed) > 0 && !RELEASING.load(Ordering::Relaxed)
+}
+
+/// Applies a live option from `settings.ini`/F10 (its environment variable
+/// and value; `None` returns to the environment/code default).
+pub(crate) fn apply_live(env: &str, value: Option<f64>) {
+    live::set(env, value);
 }
 
 /// Raw SetRumble levels from the title (`low`, `high`), forwarded to the

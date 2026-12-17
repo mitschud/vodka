@@ -11,6 +11,7 @@
 //!   overlays both triggers for the first 120 ms of a crash.
 
 use std::sync::LazyLock;
+use super::live;
 
 use super::env;
 use super::{Title, trigger::{self, Trigger}};
@@ -50,6 +51,7 @@ fn env_u8(name: &str, default: u8, min: u8, max: u8) -> u8 {
 /// `LARP_DS_TRIGGER_RESISTANCE`: scales resistance kinds `0x21` and `0x25`;
 /// `off`/`0` removes them, 1 = untouched, up to 2. Default 1.
 fn trigger_resistance_scale() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_TRIGGER_RESISTANCE") { return v.clamp(0.0, 2.0); }
     static VALUE: LazyLock<f32> =
         LazyLock::new(|| env_float_or_off("LARP_DS_TRIGGER_RESISTANCE", 1.0, 0.0, 2.0));
     *VALUE
@@ -58,6 +60,7 @@ fn trigger_resistance_scale() -> f32 {
 /// `LARP_DS_TRIGGER_MAX`: hard ceiling 1..=8 for scaled trigger strengths
 /// (default 8).
 fn trigger_max_strength() -> u8 {
+    if let Some(v) = live::u64("LARP_DS_TRIGGER_MAX") { return v.clamp(1, 8) as u8; }
     static VALUE: LazyLock<u8> =
         LazyLock::new(|| env_u8("LARP_DS_TRIGGER_MAX", 8, 1, 8));
     *VALUE
@@ -66,6 +69,7 @@ fn trigger_max_strength() -> u8 {
 /// `LARP_DS_TRIGGER_VIBRATION`: scales vibration kind `0x26`, 0 = off,
 /// default 1.
 fn trigger_vibration_scale() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_TRIGGER_VIBRATION") { return v.clamp(0.0, 2.0); }
     static VALUE: LazyLock<f32> =
         LazyLock::new(|| env_float_or_off("LARP_DS_TRIGGER_VIBRATION", 1.0, 0.0, 2.0));
     *VALUE
@@ -152,22 +156,26 @@ const GEAR_CLICK_COOLDOWN_MS: u64 = 150;
 const GEAR_SUSPEND_MS: u64 = 0;
 
 fn trigger_log_enabled() -> bool {
+    if let Some(v) = live::flag("LARP_DS_TRIGGER_LOG") { return v; }
     static ENABLED: LazyLock<bool> = LazyLock::new(|| env::flag("LARP_DS_TRIGGER_LOG"));
     *ENABLED
 }
 
 fn gear_click_enabled() -> bool {
+    if let Some(v) = live::flag("LARP_DS_GEAR_CLICK") { return v; }
     static ENABLED: LazyLock<bool> = LazyLock::new(|| env::flag("LARP_DS_GEAR_CLICK"));
     *ENABLED
 }
 
 fn gear_click_strength() -> u8 {
+    if let Some(v) = live::u64("LARP_DS_GEAR_CLICK_STRENGTH") { return v.clamp(1, 8) as u8; }
     static VALUE: LazyLock<u8> =
         LazyLock::new(|| env_u8("LARP_DS_GEAR_CLICK_STRENGTH", 8, 1, 8));
     *VALUE
 }
 
 fn gear_release_ms() -> u64 {
+    if let Some(v) = live::u64("LARP_DS_GEAR_RELEASE_MS") { return v.min(500); }
     static VALUE: LazyLock<u64> =
         LazyLock::new(|| env_u64("LARP_DS_GEAR_RELEASE_MS", GEAR_RELEASE_MS, 0, 500));
     *VALUE
@@ -176,18 +184,21 @@ fn gear_release_ms() -> u64 {
 /// `LARP_DS_GEAR_PRESS_MS`: preload resistance before the release when the
 /// trigger already carries a title effect (default 25 ms, 0..=200).
 fn gear_press_ms() -> u64 {
+    if let Some(v) = live::u64("LARP_DS_GEAR_PRESS_MS") { return v.min(200); }
     static VALUE: LazyLock<u64> =
         LazyLock::new(|| env_u64("LARP_DS_GEAR_PRESS_MS", 25, 0, 200));
     *VALUE
 }
 
 fn gear_snap_ms() -> u64 {
+    if let Some(v) = live::u64("LARP_DS_GEAR_SNAP_MS") { return v.min(300); }
     static VALUE: LazyLock<u64> =
         LazyLock::new(|| env_u64("LARP_DS_GEAR_SNAP_MS", GEAR_SNAP_MS, 0, 300));
     *VALUE
 }
 
 fn gear_vib_ms() -> u64 {
+    if let Some(v) = live::u64("LARP_DS_GEAR_VIB_MS") { return v.min(300); }
     static VALUE: LazyLock<u64> =
         LazyLock::new(|| env_u64("LARP_DS_GEAR_VIB_MS", GEAR_VIB_MS, 0, 300));
     *VALUE
@@ -196,12 +207,14 @@ fn gear_vib_ms() -> u64 {
 /// `LARP_DS_GEAR_CLICK_FREQ`: frequency (Hz) of the trigger vibration click
 /// (default 60, clamped 20..=120).
 fn gear_click_freq() -> u8 {
+    if let Some(v) = live::u64("LARP_DS_GEAR_CLICK_FREQ") { return v.clamp(20, 120) as u8; }
     static VALUE: LazyLock<u8> =
         LazyLock::new(|| env_u8("LARP_DS_GEAR_CLICK_FREQ", 60, 20, 120));
     *VALUE
 }
 
 fn gear_suspend_ms() -> u64 {
+    if let Some(v) = live::u64("LARP_DS_GEAR_SUSPEND_MS") { return v.min(500); }
     static VALUE: LazyLock<u64> =
         LazyLock::new(|| env_u64("LARP_DS_GEAR_SUSPEND_MS", GEAR_SUSPEND_MS, 0, 500));
     *VALUE

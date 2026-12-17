@@ -33,6 +33,7 @@ fn entry(line: &str) -> Option<(&str, &str)> {
 pub(super) fn section(page: Page) -> &'static str {
     match page {
         Page::Picture => "picture",
+        Page::Dualsense => "dualsense",
         Page::Untested => "untested",
     }
 }
@@ -162,10 +163,11 @@ pub(super) fn default_text() -> String {
 ; reported in the log and ignored.
 ",
     );
-    for page in [Page::Picture, Page::Untested] {
+    for page in [Page::Picture, Page::Dualsense, Page::Untested] {
         out.push('\n');
         match page {
             Page::Picture => out.push_str("; Settings whose effect was read in the title's code.\n"),
+            Page::Dualsense => out.push_str("; Extra DualSense effects (F10 -> DualSense).\n"),
             Page::Untested => out.push_str(
                 "; Untested: settings the title reads whose effect on this host is not known. Quality levels:\n\
                  ; low, medium, high, ultra.\n",

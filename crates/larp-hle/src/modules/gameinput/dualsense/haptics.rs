@@ -545,7 +545,7 @@ mod player {
 
     use super::super::super::lock;
     use super::super::speaker;
-    use super::super::{env, rain, synth};
+    use super::super::{env, live, rain, synth};
     use super::{Band, PLAYING, RATE, RING, Recorder, stats};
 
     /// `PKEY_Device_FriendlyName`.
@@ -772,14 +772,8 @@ mod player {
             let mut spoken = vec![0f32; size as usize];
             let mut out = vec![0f32; size as usize * channels];
             let mut synth_buf = vec![[0f32; 2]; size as usize];
-            // Synthetic effect settings (loaded once, like the native stack).
-            let synth_env = synth::SynthEnv::load();
-            let pad_env = synth::PadGainEnv::load();
-            let step_amp = synth_env.step_amp;
-            let sprint_amp = synth_env.sprint_amp;
-            let sprint_thresh = synth_env.sprint_thresh;
-            let step_freq = synth_env.step_freq;
-            let step_thresh = synth_env.step_thresh;
+            // Synthetic effect settings are reloaded each loop iteration
+            // so F10 -> DualSense changes apply live.
             let step_frames: i64 = (i64::from(RATE) * 70) / 1000;
             let mut step_age: i64 = -1;
             let mut step_seen: u64 = synth::step_sync_seq();
@@ -791,27 +785,20 @@ mod player {
             let mut next_step_ms: f64 = 0.0;
             let mut last_pulse_ms: f64 = f64::NEG_INFINITY;
             let mut last_accepted_onset_ms: f64 = 0.0;
-            let mut active_amp = step_amp;
+            let mut active_amp = 0.0f32;
             let mut settle_due_ms: f64 = -1.0;
             let mut settle_amp: f32 = 0.0;
             let mut was_moving = false;
             let mut pulsed_this_cycle = false;
             // Animation gait peak detector (component 0x14 +0x0c4/+0x0d4).
-            let gait_enabled = synth_env.gait_enabled;
             let mut gait_prev = [0.0f32; 2];
             let mut gait_rising = [false; 2];
             let mut gait_last_ms = [f64::NEG_INFINITY; 2];
             let mut gait_last_any_ms = f64::NEG_INFINITY;
             // Stereo footstep side: -1 both, 0 left coil, 1 right coil.
-            let step_stereo = synth_env.step_stereo;
-            let step_swap_lr = synth_env.step_swap_lr;
             let mut step_side: i8 = -1;
             let mut settle_side: i8 = -1;
-            let mut fallback_side: i8 = if step_swap_lr { 1 } else { 0 };
-            let bass_mult = synth_env.bass_mult;
-            let motor_amp = synth_env.motor_amp;
-            let bass_freq = synth_env.bass_freq;
-            let on_coil = bass_mult > 0.0 || motor_amp > 0.0;
+            let mut fallback_side: i8 = 0;
             let mut bass_env = 0.0f32;
             let mut bass_phase = 0.0f32;
             let seed = std::time::SystemTime::now()
@@ -834,6 +821,20 @@ mod player {
                 if room == 0 {
                     continue;
                 }
+                let synth_env = synth::SynthEnv::load();
+                let pad_env = synth::PadGainEnv::load();
+                let step_amp = synth_env.step_amp;
+                let sprint_amp = synth_env.sprint_amp;
+                let sprint_thresh = synth_env.sprint_thresh;
+                let step_freq = synth_env.step_freq;
+                let step_thresh = synth_env.step_thresh;
+                let gait_enabled = synth_env.gait_enabled;
+                let step_stereo = synth_env.step_stereo;
+                let step_swap_lr = synth_env.step_swap_lr;
+                let bass_mult = synth_env.bass_mult;
+                let motor_amp = synth_env.motor_amp;
+                let bass_freq = synth_env.bass_freq;
+                let on_coil = bass_mult > 0.0 || motor_amp > 0.0;
                 // ---- synthetic stream state (advances only while writing) ----
                 let effects_on = super::super::settings::get().haptics
                     && super::super::super::Feedback::current().enabled();
@@ -1180,7 +1181,9 @@ mod player {
                 if voice.playing {
                     voice.played(n, said);
                 }
-                if env::flag("LARP_HAPTICS_LOG") && logged.elapsed() >= Duration::from_secs(5) {
+                let haptics_log = live::flag("LARP_HAPTICS_LOG")
+                    .unwrap_or_else(|| env::flag("LARP_HAPTICS_LOG"));
+                if haptics_log && logged.elapsed() >= Duration::from_secs(5) {
                     let secs = logged.elapsed().as_secs_f32();
                     let seq = synth::step_sync_seq();
                     let sync_onsets = seq.wrapping_sub(logged_seq);

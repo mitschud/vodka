@@ -275,7 +275,7 @@ unsafe fn notch(owner: usize, player: usize) {
             if gear_edge(prev, gear) {
                 GEAR_FROM.store(prev, Ordering::Relaxed);
                 GEAR_EDGE_MS.store(now, Ordering::Relaxed);
-                if super::env::flag("LARP_DS_RUMBLE_LOG") {
+                if super::live::flag("LARP_DS_RUMBLE_LOG").unwrap_or_else(|| super::env::flag("LARP_DS_RUMBLE_LOG")) {
                     tracing::info!(prev_gear = prev, gear, "gear changed (component 10)");
                 }
             }

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::LazyLock;
 
 use super::env;
+use super::live;
 
 /// The title's PS5 actuator gain on the `PadHaptics` group (+20 dB): frames
 /// captured on this path are already this much louder than the raw Xbox
@@ -36,6 +37,7 @@ pub(super) fn coil_motor_drive() -> f32 {
 /// raw peak to drive an added low-frequency sine on the actuator channels
 /// (default 0 = off).
 fn coil_bass() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_COIL_BASS") { return v.clamp(0.0, 8.0); }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_COIL_BASS").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -48,6 +50,7 @@ fn coil_bass() -> f32 {
 /// raw motor request (SetRumble max level) to drive the added low-frequency
 /// sine on the actuator channels (default 0 = off).
 fn coil_motor_amp() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_COIL_MOTOR_AMP") { return v.clamp(0.0, 2.0); }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_COIL_MOTOR_AMP").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -59,6 +62,7 @@ fn coil_motor_amp() -> f32 {
 /// `LARP_DS_COIL_FREQ`: frequency in Hz of the added low-frequency sine
 /// (default 50, clamped 5..=120).
 fn coil_freq() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_COIL_FREQ") { return v.clamp(5.0, 120.0); }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_COIL_FREQ").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -78,6 +82,7 @@ pub(super) fn coil_bass_target(input_peak: f32, bass_mult: f32, motor_level: f32
 
 /// `LARP_DS_STEP_PULSE`: synthetic step pulse walking/jogging amplitude.
 fn step_pulse_amp() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_STEP_PULSE") { return v.clamp(0.0, 0.5); }
     static AMP: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_STEP_PULSE").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -88,6 +93,7 @@ fn step_pulse_amp() -> f32 {
 
 /// `LARP_DS_SPRINT_PULSE`: synthetic step pulse amplitude while sprinting.
 fn sprint_pulse_amp() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_SPRINT_PULSE") { return v.clamp(0.0, 0.5); }
     static AMP: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_SPRINT_PULSE").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -99,6 +105,7 @@ fn sprint_pulse_amp() -> f32 {
 /// `LARP_DS_SPRINT_THRESH`: left-stick magnitude at/above which the sprint
 /// step pulse amplitude is used (default 0.75).
 fn sprint_thresh() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_SPRINT_THRESH") { return v.clamp(0.1, 1.0); }
     static THRESH: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_SPRINT_THRESH").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -110,6 +117,7 @@ fn sprint_thresh() -> f32 {
 /// `LARP_DS_STEP_SETTLE_MS`: delay after stopping before the final settle
 /// thump (default 150 ms).
 fn step_settle_ms() -> u64 {
+    if let Some(v) = live::u64("LARP_DS_STEP_SETTLE_MS") { return v.min(1000); }
     static VALUE: LazyLock<u64> = LazyLock::new(|| {
         std::env::var("LARP_DS_STEP_SETTLE_MS")
             .ok()
@@ -122,6 +130,7 @@ fn step_settle_ms() -> u64 {
 /// `LARP_DS_STEP_SETTLE_GAIN`: amplitude of the settle thump relative to the
 /// walking step pulse (default 0.65).
 fn step_settle_gain() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_STEP_SETTLE_GAIN") { return v.clamp(0.0, 2.0); }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_STEP_SETTLE_GAIN").ok().as_deref())
             .filter(|v| *v >= 0.0)
@@ -138,6 +147,7 @@ pub(super) fn step_rate_hz(mag: f32, thresh: f32) -> f32 {
 }
 
 fn step_pulse_freq() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_STEP_FREQ") { return v.clamp(5.0, 120.0); }
     static FREQ: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_STEP_FREQ").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -147,6 +157,7 @@ fn step_pulse_freq() -> f32 {
 }
 
 fn step_thresh() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_STEP_THRESH") { return v.clamp(0.05, 1.0); }
     static THRESH: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_STEP_THRESH").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -178,6 +189,7 @@ const STEP_ONSET_RATIO: f32 = 1.5;
 const STEP_ONSET_GAP_MS: u64 = 280;
 
 fn step_sync_enabled() -> bool {
+    if let Some(v) = live::flag("LARP_DS_STEP_SYNC") { return v; }
     static ENABLED: LazyLock<bool> = LazyLock::new(|| env::flag("LARP_DS_STEP_SYNC"));
     *ENABLED
 }
@@ -245,6 +257,7 @@ pub(super) fn note_haptics_block(peak: f32) {
 /// On-foot boost for quiet PadHaptics blocks (`LARP_DS_FOOTSTEP_BOOST`, 1..=8,
 /// default 1 = off; `LARP_DS_FOOTSTEP_THRESH` raw peak, default 0.08).
 fn footstep_boost() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_FOOTSTEP_BOOST") { return v.clamp(1.0, 8.0); }
     static BOOST: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_FOOTSTEP_BOOST").ok().as_deref())
             .filter(|v| *v > 1.0)
@@ -254,6 +267,7 @@ fn footstep_boost() -> f32 {
 }
 
 fn footstep_thresh() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_FOOTSTEP_THRESH") { return v.clamp(0.01, 1.0); }
     static THRESH: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_FOOTSTEP_THRESH").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -264,6 +278,7 @@ fn footstep_thresh() -> f32 {
 
 /// `LARP_DS_HAPTICS_VEHICLE_FLOOR`: in-vehicle PadHaptics raw-peak floor.
 fn vehicle_haptics_floor() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_HAPTICS_VEHICLE_FLOOR") { return v.clamp(0.0, 1.0); }
     static FLOOR: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_HAPTICS_VEHICLE_FLOOR").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -275,6 +290,7 @@ fn vehicle_haptics_floor() -> f32 {
 /// `LARP_DS_HAPTICS_VEHICLE_ATTEN`: multiplier 0..=1 for in-vehicle blocks
 /// below the floor (default 1 = no change).
 fn vehicle_haptics_atten() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_HAPTICS_VEHICLE_ATTEN") { return v.clamp(0.0, 1.0); }
     static ATTEN: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_HAPTICS_VEHICLE_ATTEN").ok().as_deref())
             .map_or(1.0, |v| v.clamp(0.0, 1.0))
@@ -297,6 +313,7 @@ pub(super) fn floor_atten(peak: f32, floor: f32, atten: f32) -> f32 {
 /// voice-coil feedback (PadHaptics stream and the added coil sine); 1 =
 /// untouched. Crash blasts, footsteps and classic motors are not scaled.
 fn vehicle_haptics_scale() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_VEHICLE_SCALE") { return v.clamp(0.0, 2.0); }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_VEHICLE_SCALE").ok().as_deref())
             .unwrap_or(1.0)
@@ -308,6 +325,7 @@ fn vehicle_haptics_scale() -> f32 {
 /// `LARP_DS_SFX_STEP=1`: detect footstep onsets in the SFX Mix group (16ch
 /// gameplay SFX) while on foot and moving. Default 0 = off.
 pub(super) fn sfx_step_enabled() -> bool {
+    if let Some(v) = live::flag("LARP_DS_SFX_STEP") { return v; }
     static ENABLED: LazyLock<bool> = LazyLock::new(|| env::flag("LARP_DS_SFX_STEP"));
     *ENABLED
 }
@@ -315,6 +333,7 @@ pub(super) fn sfx_step_enabled() -> bool {
 /// `LARP_DS_GAIT_STEP=1`: drive on-foot footsteps from the animation gait
 /// channels instead of the audio SFX-Mix detector/oscillator.
 pub(super) fn gait_step_enabled() -> bool {
+    if let Some(v) = live::flag("LARP_DS_GAIT_STEP") { return v; }
     static ENABLED: LazyLock<bool> = LazyLock::new(|| env::flag("LARP_DS_GAIT_STEP"));
     *ENABLED
 }
@@ -322,12 +341,14 @@ pub(super) fn gait_step_enabled() -> bool {
 /// `LARP_DS_STEP_STEREO=1`: pan synthetic footsteps to the foot's side
 /// (left leg on the left coil, right leg on the right). Default off = both.
 pub(super) fn step_stereo_enabled() -> bool {
+    if let Some(v) = live::flag("LARP_DS_STEP_STEREO") { return v; }
     static ENABLED: LazyLock<bool> = LazyLock::new(|| env::flag("LARP_DS_STEP_STEREO"));
     *ENABLED
 }
 
 /// `LARP_DS_STEP_SWAP_LR=1`: swap the leg/coil sides while stereo steps are on.
 pub(super) fn step_swap_lr() -> bool {
+    if let Some(v) = live::flag("LARP_DS_STEP_SWAP_LR") { return v; }
     static ENABLED: LazyLock<bool> = LazyLock::new(|| env::flag("LARP_DS_STEP_SWAP_LR"));
     *ENABLED
 }
@@ -355,11 +376,13 @@ pub(super) fn next_fallback_side(fallback: &mut i8, stereo: bool) -> i8 {
 
 /// `LARP_DS_SFX_DIAG=1`: log every SFX Mix block for calibration.
 pub(super) fn sfx_diag_enabled() -> bool {
+    if let Some(v) = live::flag("LARP_DS_SFX_DIAG") { return v; }
     static ENABLED: LazyLock<bool> = LazyLock::new(|| env::flag("LARP_DS_SFX_DIAG"));
     *ENABLED
 }
 
 fn sfx_floor() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_SFX_FLOOR") { return v.clamp(0.00001, 1.0); }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_SFX_FLOOR").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -369,6 +392,7 @@ fn sfx_floor() -> f32 {
 }
 
 fn sfx_ratio() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_SFX_RATIO") { return v.clamp(1.05, 10.0); }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_SFX_RATIO").ok().as_deref())
             .filter(|v| *v > 1.0)
@@ -455,6 +479,7 @@ pub(super) fn note_sfx_block(rms: f32, hf: f32, peak: f32) {
 /// counts as a crash spike; `off`/`none`/`false`/`0`/unset disables (default
 /// 0 = off). Recommended 0.72.
 fn crash_floor() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_CRASH_FLOOR") { return if v > 0.0 { v.clamp(0.1, 1.0) } else { 0.0 }; }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
         parse_crash_floor(std::env::var("LARP_DS_CRASH_FLOOR").ok().as_deref())
     });
@@ -475,6 +500,7 @@ pub(super) fn parse_crash_floor(raw: Option<&str>) -> f32 {
 /// `LARP_DS_CRASH_CLASSIC=0`: disable the classic-motor half of the crash
 /// rumble (default on: both motors at decaying crash strength).
 fn crash_classic_enabled() -> bool {
+    if let Some(v) = live::flag("LARP_DS_CRASH_CLASSIC") { return v; }
     static ENABLED: LazyLock<bool> = LazyLock::new(|| {
         match std::env::var("LARP_DS_CRASH_CLASSIC") {
             Ok(raw) => !env::off(&raw),
@@ -487,6 +513,7 @@ fn crash_classic_enabled() -> bool {
 /// `LARP_DS_CRASH_COIL_AMP`: pre-gain amplitude factor of the deep crash sine
 /// on the voice coils (default 0.22).
 fn crash_coil_amp() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_CRASH_COIL_AMP") { return v.clamp(0.0, 1.0); }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_CRASH_COIL_AMP").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -498,6 +525,7 @@ fn crash_coil_amp() -> f32 {
 /// `LARP_DS_CRASH_CLASSIC_GAIN`: multiplier 0..=2 on the classic-motor half
 /// of the crash hybrid (default 1.0).
 fn crash_classic_gain() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_CRASH_CLASSIC_GAIN") { return v.clamp(0.0, 2.0); }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_CRASH_CLASSIC_GAIN").ok().as_deref())
             .unwrap_or(1.0)
@@ -517,6 +545,7 @@ const CRASH_SWEEP_TAU: f32 = 0.05;
 /// crash sweep's start and end frequency in Hz (defaults 80 -> 36 Hz; clamped
 /// 5..=200).
 fn crash_freq_start() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_CRASH_FREQ_START") { if v > 0.0 { return v.clamp(5.0, 200.0); } }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_CRASH_FREQ_START").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -526,6 +555,7 @@ fn crash_freq_start() -> f32 {
 }
 
 fn crash_freq_end() -> f32 {
+    if let Some(v) = live::f32("LARP_DS_CRASH_FREQ_END") { if v > 0.0 { return v.clamp(5.0, 200.0); } }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
         env::parse_f32(std::env::var("LARP_DS_CRASH_FREQ_END").ok().as_deref())
             .filter(|v| *v > 0.0)
@@ -621,6 +651,7 @@ pub(super) fn crash_coil_sample(t: f32, amp: f32, gain: f32) -> f32 {
 
 /// `LARP_DS_HAPTICS_PEAK_LOG=1`: log quiet-level PadHaptics peaks.
 fn peak_log_enabled() -> bool {
+    if let Some(v) = live::flag("LARP_DS_HAPTICS_PEAK_LOG") { return v; }
     static ENABLED: LazyLock<bool> = LazyLock::new(|| env::flag("LARP_DS_HAPTICS_PEAK_LOG"));
     *ENABLED
 }
@@ -629,6 +660,9 @@ fn peak_log_enabled() -> bool {
 /// `LARP_HAPTICS_GAIN_DB` (default 20 dB, matching the PS5 haptics gain the
 /// title's PadHaptics group already gets on this path). Clamped to -24..=24.
 pub(super) fn synth_gain() -> f32 {
+    if let Some(db) = live::f32("LARP_HAPTICS_GAIN_DB") {
+        return 10f32.powf(db.clamp(-24.0, 24.0) / 20.0);
+    }
     static GAIN: LazyLock<f32> = LazyLock::new(|| {
         let db = env::parse_f32(std::env::var("LARP_HAPTICS_GAIN_DB").ok().as_deref())
             .map_or(20.0, |v| v.clamp(-24.0, 24.0));
