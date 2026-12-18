@@ -737,8 +737,122 @@ mod player {
         }
     }
 
-    /// Plays until the pad goes or the process ends; false when the
-    /// endpoint's format is not one it plays.
+    /// Audio fallback used whenever the animation-gait channels are not
+    /// advancing (e.g. stair locomotion): an SFX-Mix onset PLL with a free
+    /// cadence timer. It runs beside the gait detector only after gait has
+    /// been silent while moving.
+    struct StepFallback {
+        have_phase: bool,
+        period_ms: f64,
+        next_step_ms: f64,
+        last_pulse_ms: f64,
+        last_accepted_onset_ms: f64,
+        pulsed_this_cycle: bool,
+        step_seen: u64,
+        side: i8,
+    }
+
+    impl StepFallback {
+        fn new() -> Self {
+            Self {
+                have_phase: false,
+                period_ms: 0.0,
+                next_step_ms: 0.0,
+                last_pulse_ms: f64::NEG_INFINITY,
+                last_accepted_onset_ms: 0.0,
+                pulsed_this_cycle: false,
+                step_seen: synth::step_sync_seq(),
+                side: 0,
+            }
+        }
+
+        /// Swallows detected onsets while the gait path is driving.
+        fn parked(&mut self) {
+            self.have_phase = false;
+            self.next_step_ms = 0.0;
+            self.last_pulse_ms = f64::NEG_INFINITY;
+            self.last_accepted_onset_ms = 0.0;
+            self.pulsed_this_cycle = false;
+            self.step_seen = synth::step_sync_seq();
+        }
+
+        /// Advances the fallback; returns (amplitude, side) when a step fires.
+        fn tick(&mut self, moving: bool, now_f: f64, expected_ms: f64, pulse_amp: f32, stereo: bool) -> Option<(f32, i8)> {
+            if !moving {
+                self.have_phase = false;
+                self.next_step_ms = 0.0;
+                self.last_pulse_ms = f64::NEG_INFINITY;
+                self.pulsed_this_cycle = false;
+                self.step_seen = synth::step_sync_seq();
+                return None;
+            }
+            if !self.have_phase {
+                self.have_phase = true;
+                self.period_ms = expected_ms;
+                self.next_step_ms = now_f + expected_ms;
+                self.last_accepted_onset_ms = 0.0;
+                self.last_pulse_ms = f64::NEG_INFINITY;
+                self.pulsed_this_cycle = false;
+                self.step_seen = synth::step_sync_seq();
+            }
+            let mut fired = None;
+            if synth::sfx_step_enabled() {
+                let seq = synth::step_sync_seq();
+                if seq != self.step_seen {
+                    self.step_seen = seq;
+                    let onset_ms = synth::sfx_last_onset_ms() as f64;
+                    if onset_ms > 0.0 {
+                        let dt = onset_ms - self.last_accepted_onset_ms;
+                        let fresh = self.last_accepted_onset_ms == 0.0 || dt > expected_ms * 1.7;
+                        let predicted = self.next_step_ms;
+                        let delta = onset_ms - predicted;
+                        let near = delta >= -(self.period_ms.max(expected_ms * 0.8) * 0.35)
+                            && delta <= self.period_ms.max(expected_ms * 0.8) * 0.60;
+                        if fresh || near {
+                            if !fresh {
+                                let measured = if dt >= expected_ms * 0.45 && dt <= expected_ms * 1.8 {
+                                    dt
+                                } else {
+                                    self.period_ms
+                                };
+                                self.period_ms = (self.period_ms * 0.60 + measured * 0.40)
+                                    .clamp(expected_ms * 0.55, expected_ms * 1.75);
+                            } else {
+                                self.period_ms = expected_ms;
+                            }
+                            self.last_accepted_onset_ms = onset_ms;
+                            if !self.pulsed_this_cycle && onset_ms - self.last_pulse_ms >= self.period_ms * 0.55 {
+                                fired = Some((pulse_amp, synth::next_fallback_side(&mut self.side, stereo)));
+                                self.last_pulse_ms = onset_ms;
+                            }
+                            self.pulsed_this_cycle = false;
+                            self.next_step_ms = onset_ms + self.period_ms;
+                        }
+                    }
+                }
+            }
+            if now_f >= self.next_step_ms {
+                if fired.is_none() && now_f - self.last_pulse_ms >= self.period_ms * 0.35 {
+                    fired = Some((pulse_amp, synth::next_fallback_side(&mut self.side, stereo)));
+                    self.last_pulse_ms = now_f;
+                    self.pulsed_this_cycle = true;
+                }
+                let mut n = 0;
+                while self.next_step_ms <= now_f && n < 4 {
+                    self.next_step_ms += self.period_ms;
+                    n += 1;
+                }
+                if self.last_accepted_onset_ms == 0.0
+                    || now_f - self.last_accepted_onset_ms > expected_ms * 1.6
+                {
+                    self.period_ms += (expected_ms - self.period_ms) * 0.2;
+                }
+            }
+            fired
+        }
+    }
+
+    /// Plays until the pad goes or the process ends; false when the endpoint's format is not one it plays.
     unsafe fn play(device: &IMMDevice, name: &str) -> windows::core::Result<bool> {
         // SAFETY: COM calls with what is built here; the render buffer is
         // written between `GetBuffer` and `ReleaseBuffer` only.
@@ -776,20 +890,12 @@ mod player {
             // so F10 -> DualSense changes apply live.
             let step_frames: i64 = (i64::from(RATE) * 70) / 1000;
             let mut step_age: i64 = -1;
-            let mut step_seen: u64 = synth::step_sync_seq();
-            // Phase-locked footstep oscillator for the audio SFX fallback:
-            // cadence timer runs at the locked period, SFX-Mix onsets near
-            // the predicted beat correct its phase/period.
-            let mut have_phase = false;
-            let mut period_ms: f64 = 0.0;
-            let mut next_step_ms: f64 = 0.0;
-            let mut last_pulse_ms: f64 = f64::NEG_INFINITY;
-            let mut last_accepted_onset_ms: f64 = 0.0;
+            let mut fallback = StepFallback::new();
+            let mut last_step_fire_ms: f64 = f64::NEG_INFINITY;
             let mut active_amp = 0.0f32;
             let mut settle_due_ms: f64 = -1.0;
             let mut settle_amp: f32 = 0.0;
             let mut was_moving = false;
-            let mut pulsed_this_cycle = false;
             // Animation gait peak detector (component 0x14 +0x0c4/+0x0d4).
             let mut gait_prev = [0.0f32; 2];
             let mut gait_rising = [false; 2];
@@ -798,7 +904,6 @@ mod player {
             // Stereo footstep side: -1 both, 0 left coil, 1 right coil.
             let mut step_side: i8 = -1;
             let mut settle_side: i8 = -1;
-            let mut fallback_side: i8 = 0;
             let mut bass_env = 0.0f32;
             let mut bass_phase = 0.0f32;
             let seed = std::time::SystemTime::now()
@@ -867,15 +972,8 @@ mod player {
                     if let Some((gx, gy)) = gait_phase {
                         // Exact animation-driven footsteps: positive peaks of
                         // the two antiphase leg-swing channels mark footfalls.
-                        have_phase = false;
-                        next_step_ms = 0.0;
-                        last_pulse_ms = f64::NEG_INFINITY;
-                        last_accepted_onset_ms = 0.0;
-                        pulsed_this_cycle = false;
-                        settle_due_ms = -1.0;
-                        was_moving = moving;
-                        step_seen = synth::step_sync_seq();
                         let vals = [gx, gy];
+                        let mut gait_fired: Option<(f32, i8)> = None;
                         for i in 0..2 {
                             let v = vals[i];
                             let prev = gait_prev[i];
@@ -892,84 +990,53 @@ mod player {
                                 {
                                     gait_last_ms[i] = now_f;
                                     gait_last_any_ms = now_f;
-                                    step_age = 0;
-                                    active_amp = if mag >= sprint_thresh { sprint_amp } else { step_amp };
-                                    step_side = synth::gait_step_side(i, step_stereo, step_swap_lr);
+                                    let amp = if mag >= sprint_thresh { sprint_amp } else { step_amp };
+                                    gait_fired = Some((amp, synth::gait_step_side(i, step_stereo, step_swap_lr)));
                                 }
                             }
                             gait_prev[i] = v;
                         }
-                    } else if moving {
-                        if !have_phase {
-                            have_phase = true;
-                            period_ms = expected_ms;
-                            next_step_ms = now_f + expected_ms;
-                            last_accepted_onset_ms = 0.0;
-                            last_pulse_ms = f64::NEG_INFINITY;
-                            pulsed_this_cycle = false;
-                            step_seen = synth::step_sync_seq();
-                        }
-                        was_moving = true;
-                        settle_due_ms = -1.0;
-                        if synth::sfx_step_enabled() {
-                            let seq = synth::step_sync_seq();
-                            if seq != step_seen {
-                                step_seen = seq;
-                                let onset_ms = synth::sfx_last_onset_ms() as f64;
-                                if onset_ms > 0.0 {
-                                    let dt = onset_ms - last_accepted_onset_ms;
-                                    let fresh = last_accepted_onset_ms == 0.0
-                                        || dt > expected_ms * 1.7;
-                                    let predicted = next_step_ms;
-                                    let delta = onset_ms - predicted;
-                                    let near = delta >= -(period_ms.max(expected_ms * 0.8) * 0.35)
-                                        && delta <= period_ms.max(expected_ms * 0.8) * 0.60;
-                                    if fresh || near {
-                                        if !fresh {
-                                            let measured = if dt >= expected_ms * 0.45
-                                                && dt <= expected_ms * 1.8
-                                            {
-                                                dt
-                                            } else {
-                                                period_ms
-                                            };
-                                            period_ms = (period_ms * 0.60 + measured * 0.40)
-                                                .clamp(expected_ms * 0.55, expected_ms * 1.75);
-                                        } else {
-                                            period_ms = expected_ms;
-                                        }
-                                        last_accepted_onset_ms = onset_ms;
-                                        if !pulsed_this_cycle
-                                            && onset_ms - last_pulse_ms >= period_ms * 0.55
-                                        {
-                                            step_age = 0;
-                                            active_amp = pulse_amp;
-                                            step_side = synth::next_fallback_side(&mut fallback_side, step_stereo);
-                                            last_pulse_ms = onset_ms;
-                                        }
-                                        pulsed_this_cycle = false;
-                                        next_step_ms = onset_ms + period_ms;
-                                    }
+                        // Stairs (or any clip that does not move those two
+                        // channels) leave gait silent: once the expected beat
+                        // has passed with no gait peak, the SFX-Mix onset PLL
+                        // and cadence fallback take over until gait returns.
+                        let stale_ms = (expected_ms * 1.6).clamp(450.0, 800.0);
+                        let gait_stale = moving && now_f - gait_last_any_ms > stale_ms;
+                        if let Some((amp, side)) = gait_fired {
+                            if now_f - last_step_fire_ms >= 90.0 {
+                                step_age = 0;
+                                active_amp = amp;
+                                step_side = side;
+                                last_step_fire_ms = now_f;
+                            }
+                            fallback.parked();
+                            settle_due_ms = -1.0;
+                            was_moving = moving;
+                        } else if gait_stale {
+                            settle_due_ms = -1.0;
+                            was_moving = true;
+                            if let Some((amp, side)) = fallback.tick(true, now_f, expected_ms, pulse_amp, step_stereo) {
+                                if now_f - last_step_fire_ms >= 90.0 {
+                                    step_age = 0;
+                                    active_amp = amp;
+                                    step_side = side;
+                                    last_step_fire_ms = now_f;
                                 }
                             }
+                        } else {
+                            fallback.tick(false, now_f, expected_ms, pulse_amp, step_stereo);
+                            settle_due_ms = -1.0;
+                            was_moving = moving;
                         }
-                        if now_f >= next_step_ms {
-                            if now_f - last_pulse_ms >= period_ms * 0.35 {
+                    } else if moving {
+                        was_moving = true;
+                        settle_due_ms = -1.0;
+                        if let Some((amp, side)) = fallback.tick(true, now_f, expected_ms, pulse_amp, step_stereo) {
+                            if now_f - last_step_fire_ms >= 90.0 {
                                 step_age = 0;
-                                active_amp = pulse_amp;
-                                step_side = synth::next_fallback_side(&mut fallback_side, step_stereo);
-                                last_pulse_ms = now_f;
-                                pulsed_this_cycle = true;
-                            }
-                            let mut n = 0;
-                            while next_step_ms <= now_f && n < 4 {
-                                next_step_ms += period_ms;
-                                n += 1;
-                            }
-                            if last_accepted_onset_ms == 0.0
-                                || now_f - last_accepted_onset_ms > expected_ms * 1.6
-                            {
-                                period_ms += (expected_ms - period_ms) * 0.2;
+                                active_amp = amp;
+                                step_side = side;
+                                last_step_fire_ms = now_f;
                             }
                         }
                     } else {
@@ -982,17 +1049,13 @@ mod player {
                             }
                         }
                         was_moving = false;
-                        have_phase = false;
+                        fallback.tick(false, now_f, expected_ms, pulse_amp, step_stereo);
                         if !on_foot {
                             step_age = -1;
                             settle_due_ms = -1.0;
                             step_side = -1;
                             settle_side = -1;
                         }
-                        next_step_ms = 0.0;
-                        last_pulse_ms = f64::NEG_INFINITY;
-                        pulsed_this_cycle = false;
-                        step_seen = synth::step_sync_seq();
                         if settle_due_ms >= 0.0 && on_foot && now_f >= settle_due_ms {
                             step_age = 0;
                             active_amp = settle_amp;
