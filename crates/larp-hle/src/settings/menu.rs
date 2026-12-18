@@ -209,15 +209,55 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
         .collect()
 }
 
-/// Rows on a page: its options plus, on Graphics, the profile row at the top.
+/// Rows on a page: its options plus, on Graphics and DualSense, the profile
+/// row at the top.
 fn page_len(s: &State, page: usize) -> usize {
-    on_page(s, page).len() + usize::from(page == UNTESTED_PAGE)
+    on_page(s, page).len() + usize::from(page == UNTESTED_PAGE || page == DUALSENSE_PAGE)
 }
 
-/// The option at row `at` of a page (None for the Graphics profile row).
+/// The option at row `at` of a page (None for a profile row).
 fn option_at(s: &State, page: usize, at: usize) -> Option<usize> {
-    let at = at.checked_sub(usize::from(page == UNTESTED_PAGE))?;
+    let at = at.checked_sub(usize::from(page == UNTESTED_PAGE || page == DUALSENSE_PAGE))?;
     on_page(s, page).get(at).copied()
+}
+
+const DUALSENSE_PROFILES: [&str; 2] = ["Recommended", "Default"];
+
+/// The value a DualSense profile asks for this option; None is its default.
+fn dualsense_preset_pick(preset_index: usize, opt: &super::Opt) -> Pick {
+    if preset_index == 0 { opt.recommended() } else { None }
+}
+
+fn dualsense_preset_name(s: &State) -> &'static str {
+    let mut opts = s
+        .opts
+        .iter()
+        .filter(|o| o.def.page == Page::Dualsense && !o.def.at_launch() && !o.def.ini_only());
+    if opts.clone().all(|o| o.wanted == o.recommended()) {
+        "Recommended"
+    } else if opts.all(|o| o.wanted.is_none()) {
+        "Default"
+    } else {
+        "custom"
+    }
+}
+
+fn dualsense_preset_index(s: &State) -> Option<usize> {
+    if s.opts
+        .iter()
+        .filter(|o| o.def.page == Page::Dualsense && !o.def.at_launch() && !o.def.ini_only())
+        .all(|o| o.wanted == o.recommended())
+    {
+        Some(0)
+    } else if s.opts
+        .iter()
+        .filter(|o| o.def.page == Page::Dualsense && !o.def.at_launch() && !o.def.ini_only())
+        .all(|o| o.wanted.is_none())
+    {
+        Some(1)
+    } else {
+        None
+    }
 }
 
 /// The choice a Graphics profile asks for this option; None (the title's
@@ -734,16 +774,20 @@ fn act_on(s: &mut State, act: u32) {
     }
     let at = s.menu.cursor[page].min(len - 1);
     s.menu.note = None;
-    if page == UNTESTED_PAGE && at == 0 {
+    if (page == UNTESTED_PAGE || page == DUALSENSE_PAGE) && at == 0 {
         if let Some(e) = s.menu.preset_edit {
-            let n = GRAPHICS_PRESETS.len();
+            let n = if page == UNTESTED_PAGE { GRAPHICS_PRESETS.len() } else { DUALSENSE_PROFILES.len() };
             if act & (UP | LEFT) != 0 {
                 s.menu.preset_edit = Some((e + n - 1) % n);
             } else if act & (DOWN | RIGHT) != 0 {
                 s.menu.preset_edit = Some((e + 1) % n);
             } else if act & CONFIRM != 0 {
                 s.menu.preset_edit = None;
-                apply_graphics_preset(s, e);
+                if page == UNTESTED_PAGE {
+                    apply_graphics_preset(s, e);
+                } else {
+                    apply_dualsense_preset(s, e);
+                }
             } else if act & BACK != 0 {
                 s.menu.preset_edit = None;
             }
@@ -758,7 +802,11 @@ fn act_on(s: &mut State, act: u32) {
         } else if act & (RIGHT | NEXT_PAGE) != 0 {
             s.menu.page = (page + 1) % PAGE_COUNT;
         } else if act & CONFIRM != 0 {
-            s.menu.preset_edit = Some(graphics_preset_index(s).unwrap_or(0));
+            s.menu.preset_edit = Some(if page == UNTESTED_PAGE {
+                graphics_preset_index(s).unwrap_or(0)
+            } else {
+                dualsense_preset_index(s).unwrap_or(0)
+            });
         } else if act & BACK != 0 {
             close(s);
             return;
@@ -847,6 +895,47 @@ fn apply_graphics_preset(s: &mut State, preset_index: usize) {
         "{} applied: {} Graphics options changed.",
         preset.name, count
     ));
+}
+
+/// Applies a DualSense profile to every option on the DualSense page in one
+/// file save: Recommended values, or the layer's defaults.
+fn apply_dualsense_preset(s: &mut State, preset_index: usize) {
+    let name = DUALSENSE_PROFILES[preset_index.min(DUALSENSE_PROFILES.len() - 1)];
+    let mut changed: Vec<(usize, Pick, &'static larp_game::settings::Setting)> = Vec::new();
+    for (o, opt) in s.opts.iter().enumerate() {
+        if opt.def.page != Page::Dualsense || opt.def.at_launch() || opt.def.ini_only() {
+            continue;
+        }
+        let to = dualsense_preset_pick(preset_index, opt);
+        if opt.wanted != to {
+            changed.push((o, to, opt.def));
+        }
+    }
+    if changed.is_empty() {
+        s.menu.note = Some(format!("{name} profile is already in effect."));
+        return;
+    }
+    let choices: Vec<_> = changed
+        .iter()
+        .map(|&(_, to, def)| (def, to.map_or("default", |i| def.choices[i].text)))
+        .collect();
+    if let Err(e) = save_choices(&s.path, &mut s.file, &choices) {
+        s.menu.note = Some("Could not save settings.ini. Check file access and try again.".into());
+        tracing::warn!(path = %s.path.display(), %e, "settings: profile not saved");
+        return;
+    }
+    let count = changed.len();
+    for (o, to, _) in changed {
+        let was = s.opts[o].text(s.opts[o].wanted);
+        commit_choice(s, o, to, was);
+    }
+    println!(
+        "settings       menu: profile {} applied ({} options) in {}",
+        name,
+        count,
+        s.path.display()
+    );
+    s.menu.note = Some(format!("{name} applied: {count} DualSense options changed."));
 }
 
 /// The file's value of option `o` becomes `to`: written to the file at
@@ -1210,6 +1299,22 @@ fn show(s: &mut State) {
             rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
             continue;
         }
+        if page == DUALSENSE_PAGE && row_at == 0 {
+            let label_tone = if selected { Tone::Heading } else { Tone::Text };
+            let mut spans = vec![span(LABEL_AT, "DualSense preset", label_tone)];
+            if selected && let Some(e) = s.menu.preset_edit {
+                spans.push(span(
+                    VALUE_AT,
+                    format!("< {} >", DUALSENSE_PROFILES[e.min(DUALSENSE_PROFILES.len() - 1)]),
+                    Tone::Value,
+                ));
+            } else {
+                spans.push(span(VALUE_AT, dualsense_preset_name(s), Tone::Value));
+            }
+            spans.push(span(WHEN_AT, "live", Tone::Now));
+            rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
+            continue;
+        }
         let Some(o) = option_at(s, page, row_at) else {
             rows.push(row(Band::Plain, Vec::new()));
             continue;
@@ -1255,7 +1360,9 @@ fn show(s: &mut State) {
         ));
     }
     rows.push(rule());
-    let preset_selected = page == UNTESTED_PAGE && at == 0;
+    let graphics_preset_selected = page == UNTESTED_PAGE && at == 0;
+    let dualsense_preset_selected = page == DUALSENSE_PAGE && at == 0;
+    let preset_selected = graphics_preset_selected || dualsense_preset_selected;
     let selected = if preset_selected {
         None
     } else {
@@ -1263,7 +1370,11 @@ fn show(s: &mut State) {
     };
     let mut about = if preset_selected {
         wrap(
-            "Console graphics profile applied to the Graphics options.",
+            if dualsense_preset_selected {
+                "DualSense profile applied to the DualSense options."
+            } else {
+                "Console graphics profile applied to the Graphics options."
+            },
             (COLUMNS - 2) as usize,
         )
     } else {
@@ -1273,7 +1384,13 @@ fn show(s: &mut State) {
     for line in about.into_iter().take(ABOUT_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
     }
-    let (effect, effect_tone, state_line) = if preset_selected {
+    let (effect, effect_tone, state_line) = if dualsense_preset_selected {
+        (
+            "Writes every DualSense option; effects apply at once.".to_owned(),
+            Tone::Now,
+            "Profiles: Recommended, Default.".to_owned(),
+        )
+    } else if graphics_preset_selected {
         (
             "Writes every Graphics option: live options apply now, restart options at the next start.".to_owned(),
             Tone::Now,
@@ -2195,7 +2312,7 @@ mod tests {
         let o = list[row];
         assert_eq!(s.opts[o].recommended(), Some(1));
         assert_eq!(s.opts[o].edit_len(), s.opts[o].def.choices.len() + 2);
-        s.menu.cursor[DUALSENSE_PAGE] = row;
+        s.menu.cursor[DUALSENSE_PAGE] = row + 1;
 
         // An absent/default value opens on Default; Recommended sits above it.
         act_on(&mut s, CONFIRM);
@@ -2231,6 +2348,63 @@ mod tests {
         act_on(&mut s, CONFIRM);
         assert_eq!(s.opts[o].wanted, Some(0));
         assert!(std::fs::read_to_string(&s.path).unwrap().contains("ds_gear_click = off"));
+        std::fs::remove_file(s.path).unwrap();
+    }
+
+    #[test]
+    fn dualsense_profile_row_applies_recommended_and_default() {
+        let mut s = open_menu();
+        s.path = std::env::temp_dir().join(format!("larp-ds-profile-{}.ini", std::process::id()));
+        let contents = "[dualsense]\n; keep\n";
+        std::fs::write(&s.path, contents).unwrap();
+        s.file = file::File::parse(contents);
+        s.opts = crate::settings::options(&s.path, &s.file);
+        s.menu.page = DUALSENSE_PAGE;
+        assert_eq!(page_len(&s, DUALSENSE_PAGE), on_page(&s, DUALSENSE_PAGE).len() + 1);
+        assert_eq!(dualsense_preset_name(&s), "Default");
+        show(&mut s);
+
+        // The row opens on the current profile (Default, index 1); Left reaches
+        // Recommended and applies every DualSense option in one save.
+        s.menu.cursor[DUALSENSE_PAGE] = 0;
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.menu.preset_edit, Some(1));
+        show(&mut s);
+        act_on(&mut s, LEFT);
+        assert_eq!(s.menu.preset_edit, Some(0));
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.menu.preset_edit, None);
+        assert_eq!(dualsense_preset_name(&s), "Recommended");
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        assert!(saved.contains("; keep"), "{saved}");
+        assert!(saved.contains("ds_crash_coil_amp = 1"), "{saved}");
+        assert!(saved.contains("ds_haptics_gain_db = 24"), "{saved}");
+        assert!(saved.contains("ds_step_freq = 20"), "{saved}");
+
+        // Editing one option makes the set custom.
+        let gain = s.opts.iter().position(|o| o.def.key == "ds_rumble_gain").unwrap();
+        change(&mut s, gain, None);
+        assert_eq!(dualsense_preset_name(&s), "custom");
+
+        // A custom set starts at Recommended; Right reaches Default, which
+        // restores every DualSense option to default.
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.menu.preset_edit, Some(0));
+        act_on(&mut s, RIGHT);
+        assert_eq!(s.menu.preset_edit, Some(1));
+        act_on(&mut s, CONFIRM);
+        assert_eq!(dualsense_preset_name(&s), "Default");
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        assert!(saved.contains("ds_crash_coil_amp = default"), "{saved}");
+        assert!(saved.contains("ds_rumble_gain = default"), "{saved}");
+        let reread = crate::settings::options(&s.path, &file::File::parse(&saved));
+        assert!(reread.iter().filter(|o| o.def.page == Page::Dualsense).all(|o| o.wanted.is_none()));
+
+        // Moving from the profile row goes to the first DualSense option.
+        s.menu.cursor[DUALSENSE_PAGE] = 0;
+        act_on(&mut s, DOWN);
+        assert_eq!(s.menu.cursor[DUALSENSE_PAGE], 1);
+        assert_eq!(option_at(&s, DUALSENSE_PAGE, 1), Some(on_page(&s, DUALSENSE_PAGE)[0]));
         std::fs::remove_file(s.path).unwrap();
     }
 }
