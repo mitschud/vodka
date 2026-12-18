@@ -30,9 +30,12 @@ static RAIN_LEVEL: AtomicU32 = AtomicU32::new(0);
 /// Whether the rain's first taps were logged.
 static RAIN_PLAYED: AtomicU32 = AtomicU32::new(0);
 
-/// `LARP_DS_RAIN`: `off`/`0`, `light`/`1` (0.02), `medium`/`2` (0.06,
-/// default in the source F10 option), `hard`/`3` (0.12), or a raw float in
+/// `LARP_DS_RAIN`: `off`/`0`, `light`/`1` (0.003), `medium`/`2` (0.008,
+/// default in the source F10 option), `hard`/`3` (0.018), or a raw float in
 /// `0..=0.5`. Default `off` here, to keep all new behaviour off unless set.
+/// Values are pre-gain: the haptics player multiplies them by the synthetic
+/// gain (24 dB in the recommended tune), so the old 0.02/0.06/0.12 made light
+/// rain a full-scale rumble.
 fn rain_strength() -> f32 {
     if let Some(v) = live::f32("LARP_DS_RAIN") { return v.clamp(0.0, 0.5); }
     static VALUE: LazyLock<f32> = LazyLock::new(|| {
@@ -44,9 +47,9 @@ fn rain_strength() -> f32 {
             return 0.0;
         }
         match t.to_ascii_lowercase().as_str() {
-            "light" => 0.02,
-            "medium" => 0.06,
-            "hard" => 0.12,
+            "light" => 0.003,
+            "medium" => 0.008,
+            "hard" => 0.018,
             _ => match t.parse::<f32>() {
                 Ok(v) if v.is_finite() && v > 0.0 => v.clamp(0.0, 0.5),
                 _ => 0.0,
@@ -422,12 +425,34 @@ pub(super) fn set_rain_from_weather(level: f32) {
         }
         false
     };
+    let raw_level = level;
     let level = if sheltered || paused || covered { 0.0 } else { level };
-    // The level as the log shows it, in twentieths: logged when it changes.
+    // Log every change of the raw level (in twentieths) or of the gating
+    // flags while the option is on, so a silent spell shows which gate did it.
     static SHOWN: AtomicU32 = AtomicU32::new(u32::MAX);
-    let shown = (level.clamp(0.0, 1.0) * 20.0).round() as u32;
-    if SHOWN.swap(shown, Ordering::Relaxed) != shown && rain_strength() > 0.0 {
-        tracing::info!(level, sheltered, covered, paused, "rain haptics: rain on the pad");
+    let shown = (raw_level.clamp(0.0, 1.0) * 20.0).round() as u32;
+    let flags = u32::from(sheltered)
+        | (u32::from(paused) << 1)
+        | (u32::from(covered) << 2)
+        | (u32::from(in_vehicle) << 3)
+        | (u32::from(open) << 4)
+        | (u32::from(up) << 5);
+    let key = shown | (flags << 8);
+    if SHOWN.swap(key, Ordering::Relaxed) != key && rain_strength() > 0.0 {
+        tracing::info!(
+            raw_level,
+            level,
+            sheltered,
+            covered,
+            paused,
+            in_vehicle,
+            vehicle_class = ?class,
+            open_vehicle = open,
+            underwater = notch::underwater(),
+            pitch = ?pitch,
+            look_up = up,
+            "rain haptics: rain on the pad"
+        );
     }
     env::store_f32(&RAIN_LEVEL, level);
 }
