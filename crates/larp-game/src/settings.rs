@@ -1843,7 +1843,9 @@ pub const GRAPHICS_PRESETS: &[GraphicsPreset] = &[
     },
 ];
 
-/// The user's recommended DualSense values (the configuration in use on 2026-12-18).
+/// The recommended DualSense tune (revised 2026-12-18): maximum hard-crash
+/// blast while keeping light spikes out, the proven motor gates, and more
+/// pronounced coil/rumble except soft, mushy 20 Hz footsteps.
 pub const DUALSENSE_RECOMMENDED: &[(&str, &str)] = &[
     ("ds_gear_click", "on"),
     ("ds_gear_strength", "8"),
@@ -1859,15 +1861,15 @@ pub const DUALSENSE_RECOMMENDED: &[(&str, &str)] = &[
     ("ds_trigger_log", "off"),
     ("ds_crash_floor", "0.72"),
     ("ds_crash_classic", "on"),
-    ("ds_crash_coil_amp", "0.8"),
+    ("ds_crash_coil_amp", "1"),
     ("ds_crash_classic_gain", "2"),
     ("ds_crash_freq_start", "70"),
     ("ds_crash_freq_end", "20"),
-    ("ds_rumble_gain", "8"),
+    ("ds_rumble_gain", "5"),
     ("ds_mirror_motors", "on"),
-    ("ds_rumble_shape", "on"),
+    ("ds_rumble_shape", "off"),
     ("ds_gentle_rumble", "off"),
-    ("ds_vehicle_motor_mute", "off"),
+    ("ds_vehicle_motor_mute", "on"),
     ("ds_vehicle_motor_floor", "0.16"),
     ("ds_vehicle_motor_atten", "0.35"),
     ("ds_vehicle_haptics_floor", "0"),
@@ -1882,12 +1884,12 @@ pub const DUALSENSE_RECOMMENDED: &[(&str, &str)] = &[
     ("ds_coil_freq", "18"),
     ("ds_gait_step", "on"),
     ("ds_step_pulse", "0.005"),
-    ("ds_sprint_pulse", "0.05"),
+    ("ds_sprint_pulse", "0.01"),
     ("ds_sprint_thresh", "0.75"),
     ("ds_step_freq", "20"),
-    ("ds_step_thresh", "0.3"),
+    ("ds_step_thresh", "0.2"),
     ("ds_step_settle_ms", "200"),
-    ("ds_step_settle_gain", "2"),
+    ("ds_step_settle_gain", "0.65"),
     ("ds_step_stereo", "on"),
     ("ds_step_swap_lr", "off"),
     ("ds_step_sync", "off"),
