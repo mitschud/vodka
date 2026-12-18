@@ -1843,9 +1843,9 @@ pub const GRAPHICS_PRESETS: &[GraphicsPreset] = &[
     },
 ];
 
-/// The recommended DualSense tune (revised 2026-12-18): maximum hard-crash
-/// blast while keeping light spikes out, the proven motor gates, and more
-/// pronounced coil/rumble except soft, mushy 20 Hz footsteps.
+/// The recommended DualSense tune (owner's tuned settings, 2026-12-18):
+/// maximum hard-crash blast while keeping light spikes out, the proven motor
+/// gates, pronounced coil/rumble, 30 Hz footsteps and medium rain.
 pub const DUALSENSE_RECOMMENDED: &[(&str, &str)] = &[
     ("ds_gear_click", "on"),
     ("ds_gear_strength", "8"),
@@ -1883,10 +1883,10 @@ pub const DUALSENSE_RECOMMENDED: &[(&str, &str)] = &[
     ("ds_coil_motor_amp", "0.75"),
     ("ds_coil_freq", "18"),
     ("ds_gait_step", "on"),
-    ("ds_step_pulse", "0.005"),
-    ("ds_sprint_pulse", "0.01"),
+    ("ds_step_pulse", "0.02"),
+    ("ds_sprint_pulse", "0.04"),
     ("ds_sprint_thresh", "0.75"),
-    ("ds_step_freq", "20"),
+    ("ds_step_freq", "30"),
     ("ds_step_thresh", "0.2"),
     ("ds_step_settle_ms", "200"),
     ("ds_step_settle_gain", "0.65"),
@@ -1899,7 +1899,7 @@ pub const DUALSENSE_RECOMMENDED: &[(&str, &str)] = &[
     ("ds_sfx_ratio", "1.6"),
     ("ds_footstep_boost", "1"),
     ("ds_footstep_thresh", "0.08"),
-    ("ds_rain", "light"),
+    ("ds_rain", "medium"),
     ("ds_rain_in_vehicle", "open"),
     ("ds_rain_look_up", "high"),
     ("ds_speaker", "off"),
