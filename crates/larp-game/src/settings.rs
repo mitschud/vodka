@@ -378,6 +378,15 @@ const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
+/// Quality levels plus the title's Custom (4) level, for fields whose Series S
+/// defaults use it (volumetrics, water).
+const QUALITY_CUSTOM: &[Choice] = &[
+    c("low", 0.0),
+    c("medium", 1.0),
+    c("high", 2.0),
+    c("ultra", 3.0),
+    c("custom", 4.0),
+];
 const DRAW_SCALE: &[Choice] = &[
     c("20%", 0.20),
     c("30%", 0.30),
@@ -1026,8 +1035,8 @@ pub const SETTINGS: &[Setting] = &[
     untested("subsurface_scatter_quality", "Subsurface scattering", "Quality of subsurface scattering (skin and the like).", 0x4c8, Kind::I32, QUALITY, When::Reset),
     untested("tessellation", "Tessellation", "Tessellation level.", 0x4d0, Kind::I32, QUALITY, When::Now),
     untested("texture_quality", "Texture quality", "Texture quality; no reader of it was found.", 0x4d4, Kind::I32, QUALITY, When::Now),
-    untested("volumetrics_quality", "Volumetrics quality", "Quality of volumetric effects (fog, light shafts).", 0x4d8, Kind::I32, QUALITY, When::Now),
-    untested("water_quality", "Water quality", "Quality of water.", 0x4dc, Kind::I32, QUALITY, When::Now),
+    untested("volumetrics_quality", "Volumetrics quality", "Quality of volumetric effects (fog, light shafts).", 0x4d8, Kind::I32, QUALITY_CUSTOM, When::Now),
+    untested("water_quality", "Water quality", "Quality of water.", 0x4dc, Kind::I32, QUALITY_CUSTOM, When::Now),
     untested("async_compute_enabled", "Asynchronous compute", "Lets the title run work on its asynchronous compute queue.", 0x4f0, Kind::Bool, SWITCH, When::Now),
     untested("alpha_transmission", "Light through thin surfaces", "Quality of light through thin surfaces (leaves, cloth).", 0x4f4, Kind::I32, QUALITY, When::Now),
     untested("bvh_quality", "Ray-tracing structure quality", "Quality of the ray-tracing structures.", 0x4f8, Kind::I32, QUALITY, When::Now),
@@ -1037,7 +1046,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("deepsurface_quality", "Deep surface quality", "Quality of deep surfaces (snow, mud, sand that deforms).", 0x508, Kind::I32, QUALITY, When::Reset),
     untested("directional_screen_space_shadow_quality", "Sun screen-space shadows", "Quality of the sun's screen-space shadows.", 0x50c, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
     untested("fur_display_quality", "Fur display quality", "Quality of fur.", 0x514, Kind::I32, QUALITY, When::Now),
-    untested("grass_lod", "Grass detail distance", "Distance scale of grass detail.", 0x518, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
+    untested("grass_lod", "Grass detail distance", "Distance scale of grass detail.", 0x518, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("0.8", 0.8), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
     untested("hair_gpu_memory_budget", "Hair memory budget", "Memory budget of hair on the card.", 0x51c, Kind::I32, QUALITY, When::Now),
     untested("hair_simulation_quality", "Hair simulation quality", "Quality of the hair simulation.", 0x520, Kind::I32, QUALITY, When::Now),
     untested("lod_scale", "Object detail distance", "Distance scale of object detail.", 0x524, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
@@ -1094,7 +1103,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("map_msaa", "Map multisampling", "Multisampling of the map.", 0x618, Kind::Bool, SWITCH, When::Now),
     untested("vrs_enabled", "Variable-rate shading", "Variable-rate shading.", 0x619, Kind::Bool, SWITCH, When::Now),
     untested("timecycle_quality", "Time-of-day quality", "Quality of the time-of-day effects.", 0x61c, Kind::I32, QUALITY, When::Now),
-    untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
+    untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1.5", -1.5), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
 
     // Extra DualSense effects (F10 -> DualSense). All layer options, live.
     Setting {
@@ -1679,6 +1688,223 @@ pub const SETTINGS: &[Setting] = &[
     },
 ];
 
+/// One of the selectable Graphics profiles (F10 -> Graphics). `values` lists the
+/// options the profile changes; every other Graphics option goes back to its default.
+pub struct GraphicsPreset {
+    pub name: &'static str,
+    pub values: &'static [(&'static str, f64)],
+}
+
+/// Graphics profiles offered on the Graphics page. PS5 Pro carries PR #3738's
+/// values, Series X is the title's own (Series X) defaults, and Series S is the
+/// console's own lowered profile.
+pub const GRAPHICS_PRESETS: &[GraphicsPreset] = &[
+    GraphicsPreset {
+        name: "PS5 Pro",
+        values: &[
+            ("lighting_quality", 2.0),
+            ("particle_quality", 2.0),
+            ("subsurface_scatter_quality", 2.0),
+            ("tessellation", 2.0),
+            ("texture_quality", 2.0),
+            ("volumetrics_quality", 1.0),
+            ("water_quality", 2.0),
+            ("async_compute_enabled", 0.0),
+            ("damage_models_enabled", 1.0),
+            ("decal_quality", 2.0),
+            ("decoration_resolution_shift", 0.0),
+            ("deepsurface_quality", 2.0),
+            ("fur_display_quality", 2.0),
+            ("hair_gpu_memory_budget", 2.0),
+            ("hair_simulation_quality", 2.0),
+            ("texture_streaming_quality", 1.0),
+            ("ped_max_texture_quality", 2.0),
+            ("ped_prop_max_texture_quality", 2.0),
+            ("pom_quality", 2.0),
+            ("shadow_alpha_shadow_quality", 2.0),
+            ("shadow_alpha_tinted_shadows", 1.0),
+            ("shadow_grass_shadows", 2.0),
+            ("shadow_long_shadows", 1.0),
+            ("shadow_particle_shadows", 1.0),
+            ("tree_tessellation_enabled", 1.0),
+            ("vehicle_max_texture_quality", 3.0),
+            ("vehicle_hd_count", 2.0),
+            ("volumetrics_lighting_quality", 1.0),
+            ("volumetrics_raymarch_resolution_unclamped", 1.0),
+            ("water_lighting_quality", 2.0),
+            ("water_simulation_quality", 2.0),
+            ("water_surface_wave_sim_quality", 2.0),
+            ("weapon_max_texture_quality", 1.0),
+            ("map_msaa", 1.0),
+            ("vrs_enabled", 0.0),
+            ("timecycle_quality", 1.0),
+            ("bvh_quality", 3.0),
+            ("rt_directional_shadows", 0.0),
+            ("rt_lod_light_shadows", 1.0),
+            ("rt_dynamic_shadows", 1.0),
+            ("global_illumination_quality", 2.0),
+            ("reflection_quality", 2.0),
+            ("mirror_quality", 2.0),
+            ("directional_shadow_quality", 2.0),
+            ("local_shadow_quality", 2.0),
+            ("shadow_soft_shadows", 2.0),
+            ("directional_screen_space_shadow_quality", 2.0),
+        ],
+    },
+    GraphicsPreset {
+        name: "Series X",
+        values: &[],
+    },
+    GraphicsPreset {
+        name: "Series S",
+        values: &[
+            ("desired_fps", 30.0),
+            ("directional_shadow_quality", 1.0),
+            ("global_illumination_quality", 1.0),
+            ("graphics_quality_preset", 0.0),
+            ("lighting_quality", 1.0),
+            ("local_shadow_quality", 0.0),
+            ("mirror_quality", 2.0),
+            ("particle_quality", 1.0),
+            ("reflection_quality", 0.0),
+            ("subsurface_scatter_quality", 1.0),
+            ("tessellation", 0.0),
+            ("texture_quality", 1.0),
+            ("volumetrics_quality", 4.0),
+            ("water_quality", 4.0),
+            ("async_compute_enabled", 1.0),
+            ("alpha_transmission", 2.0),
+            ("bvh_quality", 0.0),
+            ("damage_models_enabled", 1.0),
+            ("decal_quality", 2.0),
+            ("decoration_resolution_shift", 1.0),
+            ("deepsurface_quality", 2.0),
+            ("directional_screen_space_shadow_quality", 0.0),
+            ("fur_display_quality", 1.0),
+            ("grass_lod", 0.8),
+            ("hair_gpu_memory_budget", 0.0),
+            ("hair_simulation_quality", 0.0),
+            ("lod_scale", 1.0),
+            ("tex_lod_scale_global", 1.0),
+            ("tex_lod_scale_mat_high", 0.25),
+            ("tex_lod_scale_mat_med", 0.5),
+            ("tex_lod_scale_mat_low", 1.0),
+            ("tex_lod_scale_buildings", 1.0),
+            ("tex_lod_scale_objects", 1.0),
+            ("tex_lod_scale_hd", 1.0),
+            ("tex_lod_scale_orphan_hd", 1.0),
+            ("tex_lod_scale_lod", 2.0),
+            ("tex_lod_scale_slod1", 4.0),
+            ("tex_lod_scale_slod2", 8.0),
+            ("tex_lod_scale_slod3", 16.0),
+            ("tex_lod_scale_slod4", 32.0),
+            ("small_cull_threshold", 1.0),
+            ("max_tex_upgrades_per_frame", 5.0),
+            ("texture_streaming_quality", 0.0),
+            ("lens_flares_screen_res_div_exponent", 2.0),
+            ("ped_max_texture_quality", 3.0),
+            ("ped_prop_max_texture_quality", 3.0),
+            ("pom_quality", 1.0),
+            ("rt_directional_shadows", 0.0),
+            ("rt_local_shadows", 0.0),
+            ("rt_lod_light_shadows", 0.0),
+            ("rt_dynamic_shadows", 1.0),
+            ("shadow_alpha_shadow_quality", 0.0),
+            ("shadow_alpha_tinted_shadows", 0.0),
+            ("shadow_grass_shadows", 0.0),
+            ("shadow_long_shadows", 0.0),
+            ("shadow_particle_shadows", 1.0),
+            ("shadow_soft_shadows", 2.0),
+            ("sharpen_intensity", 1.0),
+            ("ssro_sample_count", 2.0),
+            ("transfer_queues_enabled", 1.0),
+            ("tree_quality", 0.0),
+            ("tree_tessellation_enabled", 0.0),
+            ("imposter_quality", 0.0),
+            ("vehicle_lod_bias", 0.0),
+            ("vehicle_max_texture_quality", 1.0),
+            ("vehicle_hd_count", 0.0),
+            ("volumetrics_lighting_quality", 0.0),
+            ("volumetrics_raymarch_resolution_unclamped", 0.0),
+            ("water_lighting_quality", 2.0),
+            ("water_reflection_res_x", 512.0),
+            ("water_reflection_res_y", 256.0),
+            ("water_reflection_ssr", 1.0),
+            ("water_simulation_quality", 1.0),
+            ("water_surface_wave_sim_quality", 1.0),
+            ("water_tessellation_quality", 0.0),
+            ("weapon_max_texture_quality", 0.0),
+            ("world_height_shadow_quality", 0.0),
+            ("map_msaa", 0.0),
+            ("vrs_enabled", 0.0),
+            ("timecycle_quality", 0.0),
+            ("manual_mip_bias", -1.5),
+        ],
+    },
+];
+
+/// The user's recommended DualSense values (the configuration in use on 2026-12-18).
+pub const DUALSENSE_RECOMMENDED: &[(&str, &str)] = &[
+    ("ds_gear_click", "on"),
+    ("ds_gear_strength", "8"),
+    ("ds_gear_press_ms", "25"),
+    ("ds_gear_release_ms", "70"),
+    ("ds_gear_snap_ms", "45"),
+    ("ds_gear_vib_ms", "65"),
+    ("ds_gear_freq", "60"),
+    ("ds_gear_suspend_ms", "0"),
+    ("ds_trigger_resistance", "2"),
+    ("ds_trigger_max", "8"),
+    ("ds_trigger_vibration", "1"),
+    ("ds_trigger_log", "off"),
+    ("ds_crash_floor", "0.72"),
+    ("ds_crash_classic", "on"),
+    ("ds_crash_coil_amp", "0.8"),
+    ("ds_crash_classic_gain", "2"),
+    ("ds_crash_freq_start", "70"),
+    ("ds_crash_freq_end", "20"),
+    ("ds_rumble_gain", "8"),
+    ("ds_mirror_motors", "on"),
+    ("ds_rumble_shape", "on"),
+    ("ds_gentle_rumble", "off"),
+    ("ds_vehicle_motor_mute", "off"),
+    ("ds_vehicle_motor_floor", "0.16"),
+    ("ds_vehicle_motor_atten", "0.35"),
+    ("ds_vehicle_haptics_floor", "0"),
+    ("ds_vehicle_haptics_atten", "1"),
+    ("ds_vehicle_scale", "0.8"),
+    ("ds_onfoot_motor_floor", "0.5"),
+    ("ds_onfoot_motor_atten", "0.35"),
+    ("ds_haptics_gain_db", "24"),
+    ("ds_haptics_log", "off"),
+    ("ds_coil_bass", "2"),
+    ("ds_coil_motor_amp", "0.75"),
+    ("ds_coil_freq", "18"),
+    ("ds_gait_step", "on"),
+    ("ds_step_pulse", "0.005"),
+    ("ds_sprint_pulse", "0.05"),
+    ("ds_sprint_thresh", "0.75"),
+    ("ds_step_freq", "20"),
+    ("ds_step_thresh", "0.3"),
+    ("ds_step_settle_ms", "200"),
+    ("ds_step_settle_gain", "2"),
+    ("ds_step_stereo", "on"),
+    ("ds_step_swap_lr", "off"),
+    ("ds_step_sync", "off"),
+    ("ds_sfx_step", "on"),
+    ("ds_sfx_diag", "off"),
+    ("ds_sfx_floor", "0.0015"),
+    ("ds_sfx_ratio", "1.6"),
+    ("ds_footstep_boost", "1"),
+    ("ds_footstep_thresh", "0.08"),
+    ("ds_rain", "light"),
+    ("ds_rain_in_vehicle", "open"),
+    ("ds_rain_look_up", "high"),
+    ("ds_speaker", "off"),
+    ("ds_rumble_log", "off"),
+    ("ds_haptics_peak_log", "off"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1904,6 +2130,47 @@ mod tests {
                 assert!(SETTINGS[n + 1..].iter().all(|o| o.env != Some(env)), "{env}");
             }
         }
+    }
+
+    #[test]
+    fn graphics_presets_and_dualsense_recommendations_name_real_options() {
+        assert_eq!(
+            GRAPHICS_PRESETS.iter().map(|p| p.name).collect::<Vec<_>>(),
+            ["PS5 Pro", "Series X", "Series S"]
+        );
+        let graphics: Vec<_> = SETTINGS.iter().filter(|s| s.page == Page::Untested).collect();
+        for preset in GRAPHICS_PRESETS {
+            let mut seen = std::collections::HashSet::new();
+            for &(key, value) in preset.values {
+                assert!(seen.insert(key), "{} repeats {key}", preset.name);
+                let def = graphics.iter().find(|s| s.key == key)
+                    .unwrap_or_else(|| panic!("{} names non-Graphics option {key}", preset.name));
+                assert!(def.choices.iter().any(|c| (c.value - value).abs() < 1e-4),
+                    "{}={value} is not a choice of {key}", preset.name);
+            }
+        }
+        // Series S is the full Series S profile, not a partial overlay.
+        let series_s = GRAPHICS_PRESETS.iter().find(|p| p.name == "Series S").unwrap();
+        assert_eq!(series_s.values.len(), graphics.len());
+        assert!(graphics.iter().all(|def| series_s.values.iter().any(|&(key, _)| key == def.key)));
+
+        let dualsense: Vec<_> = SETTINGS.iter().filter(|s| s.page == Page::Dualsense).collect();
+        assert_eq!(DUALSENSE_RECOMMENDED.len(), dualsense.len());
+        for &(key, value) in DUALSENSE_RECOMMENDED {
+            let def = dualsense.iter().find(|s| s.key == key)
+                .unwrap_or_else(|| panic!("recommended names unknown DualSense option {key}"));
+            let numeric = value.parse::<f64>().ok();
+            assert!(
+                def.choices.iter().any(|c| c.text.eq_ignore_ascii_case(value)
+                    || numeric.is_some_and(|n| (c.value - n).abs() < 1e-4)),
+                "recommended {key}={value} is not one of its choices"
+            );
+        }
+        assert_eq!(
+            DUALSENSE_RECOMMENDED.iter().map(|&(key, _)| key).collect::<std::collections::HashSet<_>>()
+                .len(),
+            dualsense.len()
+        );
     }
 
     #[test]

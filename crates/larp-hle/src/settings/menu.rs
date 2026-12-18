@@ -9,13 +9,13 @@ mod fov;
 
 use std::time::{Duration, Instant};
 
-use larp_game::settings::{Page, Target, When};
+use larp_game::settings::{GRAPHICS_PRESETS, GraphicsPreset, Page, Target, When};
 use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone, advisor};
 
 use crate::modules::gameinput::mnk;
 use crate::vehicle::AutoCenterMode;
 
-use super::{Pick, QUEUED, State, file, save_choice, state};
+use super::{Pick, QUEUED, State, file, save_choice, save_choices, state};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -66,7 +66,7 @@ const UNTESTED_PAGE: usize = 2;
 const CONTROLS_PAGE: usize = 3;
 const DUALSENSE_PAGE: usize = 4;
 const PAGE_COUNT: usize = 5;
-const PAGE_NAMES: [&str; PAGE_COUNT] = ["Picture", "HDR & FX", "Untested", "Controls", "DualSense"];
+const PAGE_NAMES: [&str; PAGE_COUNT] = ["Picture", "HDR & FX", "Graphics", "Controls", "DualSense"];
 
 const AIM_SENS_STEPS: &[f32] = &[
     0.0004, 0.0006, 0.0008, 0.0010, 0.0012, 0.0015, 0.0018, 0.0022, 0.0026, 0.0030, 0.0040, 0.0050,
@@ -160,6 +160,8 @@ pub(super) struct Menu {
     /// While a value is being chosen: its index in the option's picks
     /// (0 the default on settings pages).
     edit: Option<usize>,
+    /// While a Graphics profile is being chosen: its index in GRAPHICS_PRESETS.
+    preset_edit: Option<usize>,
     /// Present only while the FOV row is visible on HDR & FX.
     slider: Option<fov::Slider>,
     /// While listening for a key or Mouse1..Mouse5 click to rebind.
@@ -205,6 +207,45 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
             }
         })
         .collect()
+}
+
+/// Rows on a page: its options plus, on Graphics, the profile row at the top.
+fn page_len(s: &State, page: usize) -> usize {
+    on_page(s, page).len() + usize::from(page == UNTESTED_PAGE)
+}
+
+/// The option at row `at` of a page (None for the Graphics profile row).
+fn option_at(s: &State, page: usize, at: usize) -> Option<usize> {
+    let at = at.checked_sub(usize::from(page == UNTESTED_PAGE))?;
+    on_page(s, page).get(at).copied()
+}
+
+/// The choice a Graphics profile asks for this option; None (the title's
+/// default) for an option the profile does not list.
+fn graphics_preset_pick(preset: &GraphicsPreset, def: &larp_game::settings::Setting) -> Pick {
+    let value = preset.values.iter().find(|(key, _)| *key == def.key).map(|&(_, v)| v)?;
+    def.choices.iter().position(|c| (c.value - value).abs() < 1e-4)
+}
+
+fn graphics_preset_name(s: &State) -> &'static str {
+    GRAPHICS_PRESETS
+        .iter()
+        .find(|preset| {
+            s.opts
+                .iter()
+                .filter(|o| o.def.page == Page::Untested && !o.def.at_launch() && !o.def.ini_only())
+                .all(|o| o.wanted == graphics_preset_pick(preset, o.def))
+        })
+        .map_or("custom", |preset| preset.name)
+}
+
+fn graphics_preset_index(s: &State) -> Option<usize> {
+    GRAPHICS_PRESETS.iter().position(|preset| {
+        s.opts
+            .iter()
+            .filter(|o| o.def.page == Page::Untested && !o.def.at_launch() && !o.def.ini_only())
+            .all(|o| o.wanted == graphics_preset_pick(preset, o.def))
+    })
 }
 
 fn index(pick: Pick) -> usize {
@@ -408,6 +449,7 @@ fn close_with(s: &mut State, sources: u32) {
     mnk::set_capturing_rebind(false);
     s.menu.open = false;
     s.menu.edit = None;
+    s.menu.preset_edit = None;
     s.menu.rebind = None;
     s.menu.repeat = None;
     s.menu.note = None;
@@ -581,7 +623,7 @@ fn edit_setting(s: &mut State, o: usize, e: usize, act: u32) {
         fov::adjust(s, o, e, act);
         return;
     }
-    let n = def.choices.len() + 1;
+    let n = s.opts[o].edit_len();
     if act & (UP | LEFT) != 0 {
         s.menu.edit = Some(step_choice(def, e, n - 1, n));
     } else if act & (DOWN | RIGHT) != 0 {
@@ -589,7 +631,8 @@ fn edit_setting(s: &mut State, o: usize, e: usize, act: u32) {
     } else if act & CONFIRM != 0 {
         s.menu.edit = None;
         if !hidden(def, e) {
-            change(s, o, pick(e));
+            let to = s.opts[o].edit_pick(e);
+            change(s, o, to);
         }
     } else if act & BACK != 0 {
         s.menu.edit = None;
@@ -631,7 +674,7 @@ fn act_on_controls(s: &mut State, act: u32) {
         s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
         if let ControlRow::PadSetting(o) = row {
-            s.menu.edit = Some(index(s.opts[o].wanted));
+            s.menu.edit = Some(s.opts[o].edit_index(s.opts[o].wanted));
             return;
         }
         if !mnk::enabled() {
@@ -669,24 +712,69 @@ fn act_on_controls(s: &mut State, act: u32) {
     }
 }
 
+fn scroll_to_cursor(s: &mut State, page: usize) {
+    let at = s.menu.cursor[page];
+    let top = &mut s.menu.top[page];
+    if at < *top {
+        *top = at;
+    } else if at >= *top + VISIBLE {
+        *top = at + 1 - VISIBLE;
+    }
+}
+
 fn act_on(s: &mut State, act: u32) {
     let page = s.menu.page;
     if page == CONTROLS_PAGE {
         act_on_controls(s, act);
         return;
     }
-    let list = on_page(s, page);
-    let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
-    let Some(&o) = list.get(at) else { return };
+    let len = page_len(s, page);
+    if len == 0 {
+        return;
+    }
+    let at = s.menu.cursor[page].min(len - 1);
     s.menu.note = None;
+    if page == UNTESTED_PAGE && at == 0 {
+        if let Some(e) = s.menu.preset_edit {
+            let n = GRAPHICS_PRESETS.len();
+            if act & (UP | LEFT) != 0 {
+                s.menu.preset_edit = Some((e + n - 1) % n);
+            } else if act & (DOWN | RIGHT) != 0 {
+                s.menu.preset_edit = Some((e + 1) % n);
+            } else if act & CONFIRM != 0 {
+                s.menu.preset_edit = None;
+                apply_graphics_preset(s, e);
+            } else if act & BACK != 0 {
+                s.menu.preset_edit = None;
+            }
+            return;
+        }
+        if act & UP != 0 {
+            s.menu.cursor[page] = (at + len - 1) % len;
+        } else if act & DOWN != 0 {
+            s.menu.cursor[page] = (at + 1) % len;
+        } else if act & (LEFT | PREV_PAGE) != 0 {
+            s.menu.page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
+        } else if act & (RIGHT | NEXT_PAGE) != 0 {
+            s.menu.page = (page + 1) % PAGE_COUNT;
+        } else if act & CONFIRM != 0 {
+            s.menu.preset_edit = Some(graphics_preset_index(s).unwrap_or(0));
+        } else if act & BACK != 0 {
+            close(s);
+            return;
+        }
+        scroll_to_cursor(s, page);
+        return;
+    }
+    let Some(o) = option_at(s, page, at) else { return };
     if let Some(e) = s.menu.edit {
         edit_setting(s, o, e, act);
         return;
     }
     if act & UP != 0 {
-        s.menu.cursor[page] = (at + list.len() - 1) % list.len();
+        s.menu.cursor[page] = (at + len - 1) % len;
     } else if act & DOWN != 0 {
-        s.menu.cursor[page] = (at + 1) % list.len();
+        s.menu.cursor[page] = (at + 1) % len;
     } else if act & (LEFT | PREV_PAGE) != 0 {
         s.menu.page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
@@ -700,11 +788,11 @@ fn act_on(s: &mut State, act: u32) {
             }
             None => {
                 let opt = &s.opts[o];
-                let current = index(opt.wanted);
+                let current = opt.edit_index(opt.wanted);
                 // A saved Native may have come from a different profile.
                 // Open on the effective choice without overwriting the file.
                 s.menu.edit = Some(if hidden(opt.def, current) {
-                    index(opt.def.choices.iter().position(|c| c.text == "quality"))
+                    opt.edit_index(opt.def.choices.iter().position(|c| c.text == "quality"))
                 } else {
                     current
                 });
@@ -714,14 +802,51 @@ fn act_on(s: &mut State, act: u32) {
         close(s);
         return;
     }
-    let page = s.menu.page;
-    let at = s.menu.cursor[page];
-    let top = &mut s.menu.top[page];
-    if at < *top {
-        *top = at;
-    } else if at >= *top + VISIBLE {
-        *top = at + 1 - VISIBLE;
+    scroll_to_cursor(s, page);
+}
+
+/// Applies a Graphics profile to every option on the Graphics page in one
+/// file save. Options the profile leaves out return to the title's default.
+fn apply_graphics_preset(s: &mut State, preset_index: usize) {
+    let preset = &GRAPHICS_PRESETS[preset_index];
+    let mut changed: Vec<(usize, Pick, &'static larp_game::settings::Setting)> = Vec::new();
+    for (o, opt) in s.opts.iter().enumerate() {
+        if opt.def.page != Page::Untested || opt.def.at_launch() || opt.def.ini_only() {
+            continue;
+        }
+        let to = graphics_preset_pick(preset, opt.def);
+        if opt.wanted != to {
+            changed.push((o, to, opt.def));
+        }
     }
+    if changed.is_empty() {
+        s.menu.note = Some(format!("{} profile is already in effect.", preset.name));
+        return;
+    }
+    let choices: Vec<_> = changed
+        .iter()
+        .map(|&(_, to, def)| (def, to.map_or("default", |i| def.choices[i].text)))
+        .collect();
+    if let Err(e) = save_choices(&s.path, &mut s.file, &choices) {
+        s.menu.note = Some("Could not save settings.ini. Check file access and try again.".into());
+        tracing::warn!(path = %s.path.display(), %e, "settings: profile not saved");
+        return;
+    }
+    let count = changed.len();
+    for (o, to, _) in changed {
+        let was = s.opts[o].text(s.opts[o].wanted);
+        commit_choice(s, o, to, was);
+    }
+    println!(
+        "settings       menu: profile {} applied ({} options) in {}",
+        preset.name,
+        count,
+        s.path.display()
+    );
+    s.menu.note = Some(format!(
+        "{} applied: {} Graphics options changed.",
+        preset.name, count
+    ));
 }
 
 /// The file's value of option `o` becomes `to`: written to the file at
@@ -743,6 +868,13 @@ fn change(s: &mut State, o: usize, to: Pick) {
         tracing::warn!(path = %s.path.display(), %e, "settings: menu choice not saved");
         return;
     }
+    commit_choice(s, o, to, was);
+}
+
+/// Updates the menu and the running layer after the choice is already saved.
+fn commit_choice(s: &mut State, o: usize, to: Pick, was: String) {
+    let opt = &mut s.opts[o];
+    let def = opt.def;
     opt.wanted = to;
     let saved = format!("written to {}", s.path.display());
     let when = match opt.when(s.live) {
@@ -951,7 +1083,7 @@ fn show_controls(s: &State) {
             spans.push(span(WHEN_AT, "listening", Tone::Later));
         } else if let Some(e) = s.menu.edit.filter(|_| selected) {
             let value = match item {
-                ControlRow::PadSetting(o) => s.opts[o].text(pick(e)),
+                ControlRow::PadSetting(o) => s.opts[o].edit_text(e),
                 _ => control_choice_text(item, e),
             };
             spans.push(span(VALUE_AT, format!("< {value} >"), Tone::Value));
@@ -1038,8 +1170,8 @@ fn show(s: &mut State) {
         show_controls(s);
         return;
     }
-    let list = on_page(s, page);
-    let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
+    let len = page_len(s, page);
+    let at = s.menu.cursor[page].min(len.saturating_sub(1));
     let top = s.menu.top[page];
     let mut rows = Vec::new();
     rows.push(title_bar(page));
@@ -1047,7 +1179,7 @@ fn show(s: &mut State) {
     let about_page = match page {
         PICTURE_PAGE => "Display, performance, upscaling, and world density.",
         HDR_FX_PAGE => "HDR, camera, screen effects, and overlay options.",
-        UNTESTED_PAGE => "Read by the title; their effect on this host is not known.",
+        UNTESTED_PAGE => "Graphics settings read by the title and console quality profiles.",
         DUALSENSE_PAGE => "Extra DualSense effects: triggers, haptics, footsteps, rain.",
         _ => unreachable!("Controls has its own panel"),
     };
@@ -1055,22 +1187,39 @@ fn show(s: &mut State) {
         Band::Plain,
         vec![
             span(1, about_page, Tone::Dim),
-            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
+            span(WHEN_AT + 6, format!("{}/{}", at + 1, len.max(1)), Tone::Dim),
         ],
     ));
     rows.push(rule());
     for slot in 0..VISIBLE {
-        let Some(&o) = list.get(top + slot) else {
+        let row_at = top + slot;
+        let selected = row_at == at;
+        if page == UNTESTED_PAGE && row_at == 0 {
+            let label_tone = if selected { Tone::Heading } else { Tone::Text };
+            let mut spans = vec![span(LABEL_AT, "Graphics preset", label_tone)];
+            if selected && let Some(e) = s.menu.preset_edit {
+                spans.push(span(
+                    VALUE_AT,
+                    format!("< {} >", GRAPHICS_PRESETS[e].name),
+                    Tone::Value,
+                ));
+            } else {
+                spans.push(span(VALUE_AT, graphics_preset_name(s), Tone::Value));
+            }
+            spans.push(span(WHEN_AT, "mixed", Tone::Later));
+            rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
+            continue;
+        }
+        let Some(o) = option_at(s, page, row_at) else {
             rows.push(row(Band::Plain, Vec::new()));
             continue;
         };
         let opt = &s.opts[o];
-        let selected = top + slot == at;
         if opt.def.target == Target::FirstPersonFov {
             let edit = s.menu.edit.filter(|_| selected);
             rows.push(fov::row(opt, selected, edit));
             if selected || s.menu.edit.is_none() {
-                s.menu.slider = Some(previous.take().unwrap_or_else(|| fov::Slider::new(top + slot, o)));
+                s.menu.slider = Some(previous.take().unwrap_or_else(|| fov::Slider::new(row_at, o)));
             }
             continue;
         }
@@ -1084,7 +1233,7 @@ fn show(s: &mut State) {
             (None, Some(e)) => {
                 spans.push(span(
                     VALUE_AT,
-                    format!("< {} >", opt.text(pick(e))),
+                    format!("< {} >", opt.edit_text(e)),
                     Tone::Value,
                 ));
                 let (w, t) = when_text(opt.when(s.live));
@@ -1106,39 +1255,59 @@ fn show(s: &mut State) {
         ));
     }
     rows.push(rule());
-    let selected = list.get(at).map(|&o| &s.opts[o]);
-    let mut about = selected.map_or_else(Vec::new, |o| wrap(o.def.about, (COLUMNS - 2) as usize));
+    let preset_selected = page == UNTESTED_PAGE && at == 0;
+    let selected = if preset_selected {
+        None
+    } else {
+        option_at(s, page, at).map(|o| &s.opts[o])
+    };
+    let mut about = if preset_selected {
+        wrap(
+            "Console graphics profile applied to the Graphics options.",
+            (COLUMNS - 2) as usize,
+        )
+    } else {
+        selected.map_or_else(Vec::new, |o| wrap(o.def.about, (COLUMNS - 2) as usize))
+    };
     about.resize(ABOUT_ROWS, String::new());
     for line in about.into_iter().take(ABOUT_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
     }
-    let (effect, effect_tone, state_line) = match selected {
-        Some(o) => match (&o.env, o.def.env) {
-            (Some((text, _)), Some(var)) => (
-                format!("Fixed by {var}={text} in the environment; the file's value is not used."),
-                Tone::Fixed,
-                if o.def.target == Target::UpscalerScale {
-                    super::ours_status(o.def)
-                } else {
-                    String::new()
-                },
-            ),
-            _ => {
-                let when = o.when(s.live);
-                let tone = if matches!(when, When::Now | When::Reset) {
-                    Tone::Now
-                } else {
-                    Tone::Later
-                };
-                let running = if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
-                    format!("This run: {}.", o.text(o.running))
-                } else {
-                    super::ours_status(o.def)
-                };
-                (file::when(when), tone, running)
-            }
-        },
-        None => (String::new(), Tone::Dim, String::new()),
+    let (effect, effect_tone, state_line) = if preset_selected {
+        (
+            "Writes every Graphics option: live options apply now, restart options at the next start.".to_owned(),
+            Tone::Now,
+            "Profiles: PS5 Pro (PR #3738), Series X (title defaults), Series S.".to_owned(),
+        )
+    } else {
+        match selected {
+            Some(o) => match (&o.env, o.def.env) {
+                (Some((text, _)), Some(var)) => (
+                    format!("Fixed by {var}={text} in the environment; the file's value is not used."),
+                    Tone::Fixed,
+                    if o.def.target == Target::UpscalerScale {
+                        super::ours_status(o.def)
+                    } else {
+                        String::new()
+                    },
+                ),
+                _ => {
+                    let when = o.when(s.live);
+                    let tone = if matches!(when, When::Now | When::Reset) {
+                        Tone::Now
+                    } else {
+                        Tone::Later
+                    };
+                    let running = if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
+                        format!("This run: {}.", o.text(o.running))
+                    } else {
+                        super::ours_status(o.def)
+                    };
+                    (file::when(when), tone, running)
+                }
+            },
+            None => (String::new(), Tone::Dim, String::new()),
+        }
     };
     let mut effect = wrap(&effect, (COLUMNS - 2) as usize);
     effect.resize(EFFECT_ROWS, String::new());
@@ -1159,7 +1328,9 @@ fn show(s: &mut State) {
         );
     }
     rows.push(rule());
-    let hints = if s.menu.edit.is_some() && selected.is_some_and(|o| o.def.target == Target::FirstPersonFov) {
+    let hints = if s.menu.preset_edit.is_some() {
+        "Left/Right choose profile   A/Enter apply   B/Esc cancel"
+    } else if s.menu.edit.is_some() && selected.is_some_and(|o| o.def.target == Target::FirstPersonFov) {
         "Left/Right adjust   Down reset   A/Enter save   B/Esc cancel"
     } else if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
@@ -1243,7 +1414,7 @@ mod tests {
 
     #[test]
     fn title_tabs_fit_with_room_between_spans_on_every_page() {
-        let names = ["Picture", "HDR & FX", "Untested", "Controls", "DualSense"];
+        let names = ["Picture", "HDR & FX", "Graphics", "Controls", "DualSense"];
         for page in 0..names.len() {
             let title = title_bar(page);
             assert_eq!(title.spans.len(), names.len() + 1);
@@ -1752,7 +1923,7 @@ mod tests {
                 let row = rows.iter()
                     .position(|&i| s.opts[i].def.key == "reflection_quality")
                     .unwrap();
-                s.menu.cursor[UNTESTED_PAGE] = row;
+                s.menu.cursor[UNTESTED_PAGE] = row + 1;
                 act_on(s, CONFIRM);
                 for &action in actions {
                     act_on(s, action);
@@ -1938,5 +2109,128 @@ mod tests {
             assert!(def.about.starts_with("Experimental"), "{key}");
             assert!(def.label.chars().count() < usize::from(VALUE_AT - LABEL_AT), "{key}");
         }
+    }
+
+    #[test]
+    fn graphics_profiles_apply_and_return_to_title_defaults() {
+        let mut s = open_menu();
+        s.path = std::env::temp_dir().join(format!("larp-graphics-preset-{}.ini", std::process::id()));
+        let contents = "[untested]\ntimecycle_quality = ultra\n; keep\n";
+        std::fs::write(&s.path, contents).unwrap();
+        s.file = file::File::parse(contents);
+        s.opts = crate::settings::options(&s.path, &s.file);
+        s.menu.page = UNTESTED_PAGE;
+        assert_eq!(page_len(&s, UNTESTED_PAGE), on_page(&s, UNTESTED_PAGE).len() + 1);
+        assert_eq!(graphics_preset_name(&s), "custom");
+        show(&mut s);
+
+        // The profile row opens on the current match; a custom set starts at PS5 Pro.
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.menu.preset_edit, Some(0));
+        show(&mut s);
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.menu.preset_edit, None);
+        assert_eq!(graphics_preset_name(&s), "PS5 Pro");
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        assert!(saved.contains("; keep"), "{saved}");
+        assert!(saved.contains("lighting_quality = high"), "{saved}");
+        assert!(saved.contains("bvh_quality = ultra"), "{saved}");
+        assert!(saved.contains("timecycle_quality = medium"), "{saved}");
+        assert!(saved.contains("vehicle_max_texture_quality = ultra"), "{saved}");
+
+        // Series S: two steps right from PS5 Pro, then apply all 81 values.
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.menu.preset_edit, Some(0));
+        act_on(&mut s, RIGHT);
+        act_on(&mut s, RIGHT);
+        assert_eq!(s.menu.preset_edit, Some(2));
+        show(&mut s);
+        act_on(&mut s, CONFIRM);
+        assert_eq!(graphics_preset_name(&s), "Series S");
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        assert!(saved.contains("volumetrics_quality = custom"), "{saved}");
+        assert!(saved.contains("water_quality = custom"), "{saved}");
+        assert!(saved.contains("manual_mip_bias = -1.5"), "{saved}");
+        assert!(saved.contains("bvh_quality = low"), "{saved}");
+
+        // Editing one option makes the set custom.
+        let lighting = s.opts.iter().position(|o| o.def.key == "lighting_quality").unwrap();
+        change(&mut s, lighting, None);
+        assert_eq!(graphics_preset_name(&s), "custom");
+
+        // Series X restores every Graphics option to the title's default.
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.menu.preset_edit, Some(0));
+        act_on(&mut s, RIGHT);
+        assert_eq!(s.menu.preset_edit, Some(1));
+        act_on(&mut s, CONFIRM);
+        assert_eq!(graphics_preset_name(&s), "Series X");
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        assert!(saved.contains("lighting_quality = default"), "{saved}");
+        assert!(saved.contains("timecycle_quality = default"), "{saved}");
+        let reread = crate::settings::options(&s.path, &file::File::parse(&saved));
+        assert!(reread.iter().filter(|o| o.def.page == Page::Untested).all(|o| o.wanted.is_none()));
+        assert!(reread.iter().filter(|o| o.def.page == Page::Untested)
+            .all(|o| o.def.key == "timecycle_quality" || o.wanted.is_none()));
+
+        // Moving from the profile row goes to the first option, not a skipped row.
+        s.menu.cursor[UNTESTED_PAGE] = 0;
+        act_on(&mut s, DOWN);
+        assert_eq!(s.menu.cursor[UNTESTED_PAGE], 1);
+        assert_eq!(option_at(&s, UNTESTED_PAGE, 1), Some(on_page(&s, UNTESTED_PAGE)[0]));
+        std::fs::remove_file(s.path).unwrap();
+    }
+
+    #[test]
+    fn dualsense_pickers_lead_with_recommended_and_default() {
+        let mut s = open_menu();
+        s.path = std::env::temp_dir().join(format!("larp-ds-preset-{}.ini", std::process::id()));
+        let contents = "[dualsense]\n; keep\n";
+        std::fs::write(&s.path, contents).unwrap();
+        s.file = file::File::parse(contents);
+        s.opts = crate::settings::options(&s.path, &s.file);
+        s.menu.page = DUALSENSE_PAGE;
+        let list = on_page(&s, DUALSENSE_PAGE);
+        let row = list.iter().position(|&i| s.opts[i].def.key == "ds_gear_click").unwrap();
+        let o = list[row];
+        assert_eq!(s.opts[o].recommended(), Some(1));
+        assert_eq!(s.opts[o].edit_len(), s.opts[o].def.choices.len() + 2);
+        s.menu.cursor[DUALSENSE_PAGE] = row;
+
+        // An absent/default value opens on Default; Recommended sits above it.
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.menu.edit, Some(1));
+        assert!(s.opts[o].edit_text(1).starts_with("default"));
+        show(&mut s);
+        act_on(&mut s, LEFT);
+        assert_eq!(s.menu.edit, Some(0));
+        assert_eq!(s.opts[o].edit_text(0), "recommended (on)");
+        show(&mut s);
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.opts[o].wanted, Some(1));
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        assert!(saved.contains("; keep") && saved.contains("ds_gear_click = on"), "{saved}");
+        assert_eq!(crate::settings::options(&s.path, &file::File::parse(&saved))[o].wanted, Some(1));
+
+        // Reopening lands on Recommended; Right reaches Default and saves default.
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.menu.edit, Some(0));
+        act_on(&mut s, RIGHT);
+        assert_eq!(s.menu.edit, Some(1));
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.opts[o].wanted, None);
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        assert!(saved.contains("ds_gear_click = default"), "{saved}");
+
+        // Past Default, the option's own choices follow in their usual order.
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.menu.edit, Some(1));
+        act_on(&mut s, RIGHT);
+        assert_eq!(s.menu.edit, Some(2));
+        assert_eq!(s.opts[o].edit_pick(2), Some(0));
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.opts[o].wanted, Some(0));
+        assert!(std::fs::read_to_string(&s.path).unwrap().contains("ds_gear_click = off"));
+        std::fs::remove_file(s.path).unwrap();
     }
 }

@@ -34,7 +34,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use larp_game::hooks::SettingsManager;
-use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
+use larp_game::settings::{
+    BLOCK_SIZE, DUALSENSE_RECOMMENDED, Kind, Page, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of,
+};
 
 #[cfg(test)]
 pub(crate) use menu::first_binding_row;
@@ -121,6 +123,64 @@ impl Opt {
         }
         let t = format!("{v:.3}");
         t.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+
+    /// The choice index of this DualSense option's recommended value.
+    fn recommended(&self) -> Option<usize> {
+        if self.def.page != Page::Dualsense {
+            return None;
+        }
+        let (_, text) = DUALSENSE_RECOMMENDED.iter().find(|(key, _)| *key == self.def.key)?;
+        parse(self.def, text).flatten()
+    }
+
+    /// How many entries the picker has. DualSense option pickers lead with
+    /// Recommended and Default before the option's own choices.
+    fn edit_len(&self) -> usize {
+        self.def.choices.len() + if self.def.page == Page::Dualsense { 2 } else { 1 }
+    }
+
+    /// The value a picker entry selects.
+    fn edit_pick(&self, index: usize) -> Pick {
+        if self.def.page == Page::Dualsense {
+            match index {
+                0 => self.recommended().map(Some).unwrap_or(None),
+                1 => None,
+                index => Some(index - 2),
+            }
+        } else {
+            index.checked_sub(1)
+        }
+    }
+
+    /// The picker entry a saved value opens on.
+    fn edit_index(&self, pick: Pick) -> usize {
+        if self.def.page == Page::Dualsense {
+            match pick {
+                None => 1,
+                Some(i) if self.recommended() == Some(i) => 0,
+                Some(i) => i + 2,
+            }
+        } else {
+            pick.map_or(0, |i| i + 1)
+        }
+    }
+
+    /// A picker entry's text. DualSense's Recommended entry names the value it
+    /// picks; its Default entry shows what the layer does at default.
+    fn edit_text(&self, index: usize) -> String {
+        if self.def.page == Page::Dualsense {
+            match index {
+                0 => match self.recommended() {
+                    Some(i) => format!("recommended ({})", self.def.choices[i].text),
+                    None => "recommended".to_owned(),
+                },
+                1 => self.text(None),
+                index => self.def.choices[index - 2].text.to_owned(),
+            }
+        } else {
+            self.text(self.edit_pick(index))
+        }
     }
 }
 
@@ -485,21 +545,34 @@ fn save(path: &Path, previous: Option<&str>, text: &str) -> std::io::Result<()> 
 
 /// A launcher edit or a temporary sharing violation at startup can make the
 /// in-memory file stale. Apply only the F10 choice to the latest readable text.
-fn save_choice(
+/// Writes several choices (for a preset) in one read-check-rename, keeping the
+/// file's comments and untouched lines. Changes after the first are applied to
+/// the same parsed copy, so either every key is written or none is.
+fn save_choices(
     path: &Path,
     file: &mut file::File,
-    def: &Setting,
-    value: &str,
+    choices: &[(&Setting, &str)],
 ) -> std::io::Result<()> {
     let previous = read_settings(path)?;
     let mut pending = match &previous {
         Some(text) => file::File::parse(text),
         None => file::File::parse(&file.text()),
     };
-    pending.set(def.key, value, def.page);
+    for &(def, value) in choices {
+        pending.set(def.key, value, def.page);
+    }
     save(path, previous.as_deref(), &pending.text())?;
     *file = pending;
     Ok(())
+}
+
+fn save_choice(
+    path: &Path,
+    file: &mut file::File,
+    def: &Setting,
+    value: &str,
+) -> std::io::Result<()> {
+    save_choices(path, file, &[(def, value)])
 }
 
 /// Offline translation needs the same screen effects as gameplay before
