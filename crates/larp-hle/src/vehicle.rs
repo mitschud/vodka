@@ -488,6 +488,30 @@ unsafe fn cinematic_camera_active_in(base: usize) -> (bool, &'static str) {
     }
 }
 
+/// The local player's horizontal world position (packed local position plus
+/// its 32 m sector), used to tell real motion from animation-only leg swings
+/// (crouching, taking cover, or pushing against an obstacle while idle).
+pub(crate) fn local_player_xy() -> Option<[f32; 2]> {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 || !in_play(base) || seat() != Seat::None {
+        return None;
+    }
+    // SAFETY: build 1.0.2.1 globals and the local player pointer are checked.
+    unsafe {
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        if !ptr_ok(player) || ((player + 0x30) as *const u8).read() != ENTITY_TYPE_PED {
+            return None;
+        }
+        let x = ((player + 0x70) as *const f32).read_unaligned();
+        let y = ((player + 0x74) as *const f32).read_unaligned();
+        let sector = ((player + 0x7c) as *const u32).read_unaligned();
+        let sx = f32::from((sector & 0xffff) as u16 as i16);
+        let sy = f32::from((sector >> 16) as u16 as i16);
+        let p = [x + 32.0 * sx, y + 32.0 * sy];
+        p.iter().all(|v| v.is_finite()).then_some(p)
+    }
+}
+
 /// Animation gait phase for on-foot footsteps: the local player's ECS ped
 /// component `0x14` (leg-swing channels) as two antiphase floats at
 /// `+0x0c4` (one foot) and `+0x0d4` (the other). Positive peaks ~0.25-0.50

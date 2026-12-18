@@ -67,9 +67,6 @@ static APPLIED: AtomicBool = AtomicBool::new(false);
 static IN_VEHICLE: AtomicBool = AtomicBool::new(false);
 /// The class of the player's vehicle (`vehicle+250`), `u32::MAX` when none.
 static VEHICLE_CLASS: AtomicU32 = AtomicU32::new(u32::MAX);
-/// The player's ped byte whose bit 3 is clear underwater (`player+0xca`).
-const PED_SURFACED: usize = 0xca;
-static UNDERWATER: AtomicBool = AtomicBool::new(false);
 /// When the producer last saw the player in a vehicle.
 static LAST_WHEEL_MS: AtomicU64 = AtomicU64::new(0);
 /// Last vehicle pointer seen, to reset the gear on a vehicle change.
@@ -96,12 +93,6 @@ pub(super) fn in_vehicle_now() -> bool {
 pub(super) fn vehicle_class() -> Option<u8> {
     let class = VEHICLE_CLASS.load(Ordering::Relaxed);
     (in_vehicle_now() && class != u32::MAX).then_some(class as u8)
-}
-
-/// Whether the player is underwater (also true in a vehicle; callers ask only
-/// on foot).
-pub(super) fn underwater() -> bool {
-    super::active() && UNDERWATER.load(Ordering::Relaxed)
 }
 
 /// True while the producer last saw the player in a car within the hold
@@ -221,7 +212,6 @@ unsafe fn notch(owner: usize, player: usize) {
     // thread, with the arguments they get there.
     unsafe {
         let player_id = *((player + 156) as *const u32);
-        UNDERWATER.store(*((player + PED_SURFACED) as *const u8) & 0x08 == 0, Ordering::Relaxed);
         let holder = at::<Lookup>(PLAYER_VEHICLE)(player_id);
         if holder == 0 || *((holder + 16) as *const u8) & 0x20 == 0 {
             GEAR_INDEX.store(GEAR_NONE, Ordering::Relaxed);

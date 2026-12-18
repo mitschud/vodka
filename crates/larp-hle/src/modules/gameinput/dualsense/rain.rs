@@ -10,7 +10,7 @@
 //! open sky lets them through.
 //!
 //! Ported from FloridaWeatherFix's DualSense rain haptics (kGierek's
-//! integration: weather level, vehicle/underwater shelter, camera look-up
+//! integration: weather level, vehicle shelter, camera look-up
 //! option) into the PS5-parity `dualsense` module.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -391,8 +391,10 @@ pub(super) fn set_rain_from_weather(level: f32) {
             1 => !open,
             _ => false,
         };
-    // Underwater (only on foot; a vehicle's own shelter is handled above).
-    let sheltered = vehicle_sheltered || (!in_vehicle && notch::underwater());
+    // Closed vehicles are sheltered; there is no reliable underwater flag
+    // (the ped byte tried earlier toggles with camera/visibility and muted
+    // rain near the character), so on-foot swimming keeps the rain.
+    let sheltered = vehicle_sheltered;
     // Paused, in a menu or the map, or loading: no rain on the pad.
     let paused = !crate::vehicle::playing() || crate::mouselook::menu_or_paused().is_some();
     // Optional look-up boost: raises the level while looking up, never gates
@@ -448,7 +450,6 @@ pub(super) fn set_rain_from_weather(level: f32) {
             in_vehicle,
             vehicle_class = ?class,
             open_vehicle = open,
-            underwater = notch::underwater(),
             pitch = ?pitch,
             look_up = up,
             "rain haptics: rain on the pad"

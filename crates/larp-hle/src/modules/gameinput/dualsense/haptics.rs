@@ -901,6 +901,12 @@ mod player {
             let mut gait_rising = [false; 2];
             let mut gait_last_ms = [f64::NEG_INFINITY; 2];
             let mut gait_last_any_ms = f64::NEG_INFINITY;
+            // Real movement gate for footsteps: crouching or taking cover can
+            // swing the leg-swing channels even while the character stays put.
+            let mut last_moving_ms: f64 = f64::NEG_INFINITY;
+            let mut pos_last: Option<[f32; 2]> = None;
+            let mut pos_last_ms: u64 = 0;
+            let mut pos_speed: f32 = 0.0;
             // Stereo footstep side: -1 both, 0 left coil, 1 right coil.
             let mut step_side: i8 = -1;
             let mut settle_side: i8 = -1;
@@ -953,9 +959,40 @@ mod player {
                     let on_foot =
                         (step_amp > 0.0 || sprint_amp > 0.0) && crate::vehicle::on_foot_gameplay();
                     let mag = if on_foot { super::super::super::walk_magnitude() } else { 0.0 };
-                    let moving = on_foot && mag >= step_thresh;
-                    let pulse_amp = if mag >= sprint_thresh { sprint_amp } else { step_amp };
                     let now_f = now_ms as f64;
+                    // Sample the player's real position every 80 ms: footsteps
+                    // only fire while the character is actually moving or in
+                    // the short settle window after stopping, never from idle
+                    // crouch/cover animations or pushing against a wall.
+                    if !on_foot {
+                        pos_last = None;
+                        pos_speed = 0.0;
+                    } else if let Some(p) = crate::vehicle::local_player_xy() {
+                        match pos_last {
+                            Some(q) if now_ms.saturating_sub(pos_last_ms) >= 80 => {
+                                let dt = now_ms.saturating_sub(pos_last_ms) as f32 / 1000.0;
+                                let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+                                pos_speed = if dt > 0.0 { d / dt } else { 0.0 };
+                                pos_last = Some(p);
+                                pos_last_ms = now_ms;
+                            }
+                            Some(_) => {}
+                            None => {
+                                pos_last = Some(p);
+                                pos_last_ms = now_ms;
+                            }
+                        }
+                    } else {
+                        pos_last = None;
+                        pos_speed = 0.0;
+                    }
+                    let input_moving = on_foot && mag >= step_thresh;
+                    let moving = input_moving && (pos_last.is_none() || pos_speed > 0.25);
+                    if moving {
+                        last_moving_ms = now_f;
+                    }
+                    let gait_fire_window = moving || now_f - last_moving_ms <= 600.0;
+                    let pulse_amp = if mag >= sprint_thresh { sprint_amp } else { step_amp };
                     let expected_ms =
                         1000.0 / f64::from(synth::step_rate_hz(mag, step_thresh));
                     if !on_foot {
@@ -963,6 +1000,7 @@ mod player {
                         gait_rising = [false; 2];
                         gait_last_ms = [f64::NEG_INFINITY; 2];
                         gait_last_any_ms = f64::NEG_INFINITY;
+                        last_moving_ms = f64::NEG_INFINITY;
                     }
                     let gait_phase = if gait_enabled && on_foot {
                         crate::vehicle::gait_foot_phase()
@@ -985,7 +1023,8 @@ mod player {
                             }
                             if gait_rising[i] && v < prev {
                                 gait_rising[i] = false;
-                                if now_f - gait_last_ms[i] > 180.0
+                                if gait_fire_window
+                                    && now_f - gait_last_ms[i] > 180.0
                                     && now_f - gait_last_any_ms > 150.0
                                 {
                                     gait_last_ms[i] = now_f;
